@@ -1,42 +1,116 @@
 # ChatGPT Full Exporter
 
-一个运行在 ChatGPT Web 页面中的 Tampermonkey userscript，用于把当前页面中可见或通过正常界面展开的内容导出为 Markdown 和 JSON。
+<p align="center">
+  <img src="./assets/readme/hero.svg" width="100%" alt="ChatGPT Full Exporter：从 ChatGPT 页面 DOM 捕获可见内容并导出为 Markdown 与 JSON">
+</p>
 
-当前候选版本：`v0.3.13`
+<p align="center">
+  <strong>把 ChatGPT 网页里的可见对话，整理成可读、可复用的聊天记录。</strong><br>
+  单条导出、选择导出、完整会话导出，均在浏览器本地生成 Markdown 与 JSON。
+</p>
+
+<p align="center">
+  <code>v0.3.13</code>
+  ·
+  <code>Tampermonkey</code>
+  ·
+  <code>Markdown + JSON</code>
+  ·
+  <code>DOM only</code>
+</p>
 
 > 本项目不是 OpenAI 官方项目，也不代表 OpenAI。
 
-## 功能
+## 适合什么场景
 
-- 单条 Assistant 回复导出；
-- User/Assistant 消息选择导出；
-- 完整会话导出；
-- Markdown 与 JSON 双格式输出；
-- 导出内容在浏览器本地生成，不上传到第三方服务。
+当一条 ChatGPT 回复值得保存，或者一段对话需要进入笔记、代码审查和后续整理流程时，直接在当前会话页面导出即可。脚本保留用户与 Assistant 的角色顺序，也会记录页面中正常展开后可见的工具调用等内容。
+
+## 三种导出方式
+
+| 操作 | 导出范围 | 适合场景 |
+| --- | --- | --- |
+| **完整导出** | 当前一条可见的 Assistant 回复 | 保存一条答案及其页面可见的展开内容 |
+| **批量导出** | 勾选的 User / Assistant 消息 | 只保留一段对话中的重点消息 |
+| **导出完整会话** | 自动增量扫描并确认边界后的整段会话 | 保存完整聊天记录 |
+
+所有导出都生成两份文件：
+
+- **Markdown**：适合阅读、归档和继续编辑；消息使用 `role: "user"` / `role: "assistant"` 标注角色。
+- **JSON**：适合程序处理，包含会话元数据、消息顺序、捕获状态和可展开区段。
 
 ## 安装
 
 1. 在 Chrome 中安装并启用 Tampermonkey。
-2. 新建用户脚本，将 `chatgpt-full-exporter.user.js` 的完整内容粘贴进去并保存。
-3. 打开或刷新 `https://chatgpt.com/` 会话页面。
+2. 新建用户脚本，将 [`chatgpt-full-exporter.user.js`](./chatgpt-full-exporter.user.js) 的完整内容粘贴进去并保存。
+3. 打开或刷新 [ChatGPT](https://chatgpt.com/) 会话页面。
 
-## 使用边界
+## 使用
 
-脚本只读取当前页面 DOM 中用户可见或由正常网页 UI 展开的内容，不读取 Cookie、密码、Local Storage、私有 React 状态、系统提示词、隐藏推理 token、私有思维链或未公开 API 数据。
+### 导出一条回复
 
-完整会话扫描依赖正常网页滚动和当前页面结构。扫描期间需要保持 ChatGPT 页面在前台；如果页面结构、滚动容器或边界无法可靠确认，脚本会报告失败，不把部分结果伪装成完整会话。
+在 Assistant 回复下方点击 **完整导出**，浏览器会分别保存 Markdown 和 JSON 文件。
 
-脚本不修改会话内容，不包含远程 API、遥测、第三方上传或外部依赖。
+### 选择导出
 
-## 文件
+1. 点击页面右下角 **批量导出**。
+2. 勾选要保留的 User 或 Assistant 消息。
+3. 点击 **导出选中**，然后在浏览器保存窗口中确认文件位置。
 
-- `chatgpt-full-exporter.user.js`：userscript 源码；
-- `test/chatgpt-full-exporter.test.js`：Node.js 内置测试；
-- `chatgpt-full-exporter.schema.example.json`：单条导出 JSON 示例；
-- `chatgpt-full-exporter.selection.schema.example.json`：选择导出 JSON 示例；
-- `chatgpt-full-exporter.conversation.schema.example.json`：完整会话导出 JSON 示例。
+### 导出完整会话
 
-## 测试
+1. 点击 **导出完整会话**。
+2. 导出期间保持 ChatGPT 页面在前台运行；工具栏会显示“正在导出完整会话中…”和已发现的消息数量。
+3. 等待扫描完成并确认保存窗口。需要中止时点击 **取消导出**。
+
+浏览器后台运行页面时可能节流滚动、渲染和 DOM 更新。若页面结构、滚动容器或消息边界无法可靠确认，脚本会报告失败，而不会把部分结果伪装成完整会话。
+
+## 工作方式
+
+```text
+ChatGPT 页面 DOM
+      │
+      ├─ 定位消息角色、顺序和稳定身份
+      │
+      ├─ 捕获可见正文与正常展开的可见区段
+      │
+      └─ 生成 Markdown + JSON
+             ├─ 单条回复
+             ├─ 选择消息
+             └─ 完整会话
+```
+
+脚本不依赖 ChatGPT 私有 React 状态，也不调用未公开 API。完整会话模式会通过正常页面滚动进行自动增量扫描，并在边界和消息身份没有充分确认时停止。
+
+## 输出示例
+
+仓库内提供了与三种模式对应的结构示例：
+
+- [`chatgpt-full-exporter.schema.example.json`](./chatgpt-full-exporter.schema.example.json)：单条 Assistant 回复；
+- [`chatgpt-full-exporter.selection.schema.example.json`](./chatgpt-full-exporter.selection.schema.example.json)：User / Assistant 消息选择；
+- [`chatgpt-full-exporter.conversation.schema.example.json`](./chatgpt-full-exporter.conversation.schema.example.json)：完整会话及发现状态。
+
+完整会话 JSON 使用 `discovery_status: "complete"` 表示边界已确认；消息本身保留 `role`、`message_id`、`content_markdown` 和 `capture_status` 等字段。
+
+## 使用边界与隐私
+
+脚本只读取当前页面 DOM 中用户可见，或由正常网页 UI 展开后可见的内容。它不会读取：
+
+- Cookie、密码或 Local Storage；
+- 私有 React 状态、系统提示词、隐藏推理 token 或私有思维链；
+- 未公开 API 数据。
+
+脚本不修改会话内容，不包含远程 API、遥测、第三方上传或外部运行依赖。导出内容在浏览器本地生成。
+
+## 项目文件
+
+| 文件 | 用途 |
+| --- | --- |
+| [`chatgpt-full-exporter.user.js`](./chatgpt-full-exporter.user.js) | userscript 源码 |
+| [`test/chatgpt-full-exporter.test.js`](./test/chatgpt-full-exporter.test.js) | Node.js 内置测试 |
+| [`assets/readme/hero.svg`](./assets/readme/hero.svg) | README 项目原生视觉与导出流程图 |
+| `*.schema.example.json` | 三种导出模式的 JSON 结构示例 |
+
+## 验证
 
 项目不依赖 npm 包：
 
@@ -45,10 +119,8 @@ node --test test/chatgpt-full-exporter.test.js
 node --check chatgpt-full-exporter.user.js
 ```
 
-## 版本
+## 状态与许可证
 
-当前候选基线为 `v0.3.13`。后续功能通过新的版本号和 Git tag 管理。
-
-## 许可证状态
+当前候选基线为 `v0.3.13`，后续功能通过新的版本号和 Git tag 管理。
 
 当前仓库候选尚未指定开源许可证，因此在许可证确认前不应作为公开开源项目发布。公开前需要确认代码与文档的发布权，并补充正式许可证文件。
