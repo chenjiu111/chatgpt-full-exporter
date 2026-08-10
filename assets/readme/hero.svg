@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="auto" viewBox="0 0 1200 430" role="img" aria-labelledby="title desc">
+  <title id="title">ChatGPT Full Exporter</title>
+  <desc id="desc">从 ChatGPT 页面 DOM 捕获用户可见内容，并导出为 Markdown 与 JSON。</desc>
+
+  <defs>
+    <linearGradient id="panel" x1="0" x2="1" y1="0" y2="1">
+      <stop offset="0" stop-color="#17213a"/>
+      <stop offset="1" stop-color="#0e162b"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" x2="1">
+      <stop offset="0" stop-color="#67e8f9"/>
+      <stop offset="1" stop-color="#a7f3d0"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1200" height="430" rx="28" fill="#0a1020"/>
+  <rect x="1" y="1" width="1198" height="428" rx="27" fill="none" stroke="#263452" stroke-width="2"/>
+
+  <g id="title-block" transform="translate(60 54)">
+    <text x="0" y="0" fill="#67e8f9" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18" font-weight="700" letter-spacing="2">CHATGPT WEB / DOM-BOUND EXPORT</text>
+    <text x="0" y="66" fill="#f8fafc" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="52" font-weight="800">ChatGPT</text>
+    <text x="0" y="122" fill="url(#accent)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="52" font-weight="800">Full Exporter</text>
+    <text x="0" y="174" fill="#cbd5e1" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="22">把页面中可见内容整理成可读、可复用的聊天记录。</text>
+    <text x="0" y="214" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="17">v0.3.13  ·  Tampermonkey userscript  ·  local generation</text>
+
+    <g transform="translate(0 260)">
+      <rect width="144" height="38" rx="19" fill="#13263a" stroke="#2dd4bf"/>
+      <text x="72" y="25" text-anchor="middle" fill="#a7f3d0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" font-weight="700">MARKDOWN</text>
+      <rect x="158" width="92" height="38" rx="19" fill="#13263a" stroke="#67e8f9"/>
+      <text x="204" y="25" text-anchor="middle" fill="#a5f3fc" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" font-weight="700">JSON</text>
+      <rect x="264" width="112" height="38" rx="19" fill="#1b1b36" stroke="#a78bfa"/>
+      <text x="320" y="25" text-anchor="middle" fill="#ddd6fe" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" font-weight="700">DOM ONLY</text>
+    </g>
+  </g>
+
+  <g id="project-proof" transform="translate(650 48)">
+    <rect width="490" height="334" rx="22" fill="url(#panel)" stroke="#314365" stroke-width="2"/>
+    <text x="30" y="42" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" letter-spacing="1">CAPTURE PIPELINE</text>
+
+    <g transform="translate(30 66)">
+      <rect width="430" height="72" rx="14" fill="#111b31" stroke="#415477"/>
+      <circle cx="30" cy="36" r="15" fill="#243557" stroke="#67e8f9" stroke-width="2"/>
+      <text x="30" y="42" text-anchor="middle" fill="#67e8f9" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="17" font-weight="700">&lt;/&gt;</text>
+      <text x="62" y="30" fill="#f8fafc" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="21" font-weight="700">当前 ChatGPT 页面</text>
+      <text x="62" y="54" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16">visible DOM · role · message identity</text>
+    </g>
+
+    <path d="M245 138 V164" fill="none" stroke="#67e8f9" stroke-width="2"/>
+    <path d="M237 156 L245 166 L253 156" fill="none" stroke="#67e8f9" stroke-width="2"/>
+
+    <g transform="translate(30 166)">
+      <rect width="430" height="60" rx="14" fill="#13263a" stroke="#2dd4bf"/>
+      <circle cx="30" cy="30" r="12" fill="#2dd4bf"/>
+      <path d="M24 30 L28 34 L37 24" fill="none" stroke="#07131e" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+      <text x="58" y="37" fill="#d1fae5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="21" font-weight="700">捕获可见正文与可展开内容</text>
+    </g>
+
+    <path d="M245 226 V247 M245 247 H100 V263 M245 247 H245 V263 M245 247 H390 V263" fill="none" stroke="#8294b8" stroke-width="2"/>
+    <path d="M92 255 L100 265 L108 255 M237 255 L245 265 L253 255 M382 255 L390 265 L398 255" fill="none" stroke="#8294b8" stroke-width="2"/>
+
+    <g transform="translate(30 266)">
+      <rect width="132" height="42" rx="12" fill="#1b1b36" stroke="#a78bfa"/>
+      <text x="66" y="27" text-anchor="middle" fill="#ddd6fe" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="17" font-weight="700">单条回复</text>
+      <rect x="149" width="132" height="42" rx="12" fill="#172b3a" stroke="#67e8f9"/>
+      <text x="215" y="27" text-anchor="middle" fill="#cffafe" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="17" font-weight="700">选择消息</text>
+      <rect x="298" width="132" height="42" rx="12" fill="#16312b" stroke="#2dd4bf"/>
+      <text x="364" y="27" text-anchor="middle" fill="#d1fae5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="17" font-weight="700">完整会话</text>
+    </g>
+  </g>
+</svg>
