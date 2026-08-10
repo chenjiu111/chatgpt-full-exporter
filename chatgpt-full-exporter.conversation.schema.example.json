@@ -1,0 +1,34 @@
+{
+  "schema_version": "0.3",
+  "source": "chatgpt-web",
+  "exported_at": "2026-08-10T00:00:00.000Z",
+  "conversation": {
+    "url": "https://chatgpt.com/c/example",
+    "title": "示例会话"
+  },
+  "export": {
+    "mode": "conversation",
+    "discovery_status": "complete",
+    "message_count": 2,
+    "capture_error_count": 0
+  },
+  "messages": [
+    {
+      "index": 0,
+      "message_id": "user-message-1",
+      "role": "user",
+      "text": "测试",
+      "content_markdown": "测试",
+      "capture_status": "captured"
+    },
+    {
+      "index": 1,
+      "message_id": "assistant-message-1",
+      "role": "assistant",
+      "text": "完成测试",
+      "content_markdown": "完成测试",
+      "sections": [],
+      "capture_status": "captured"
+    }
+  ]
+}

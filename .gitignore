@@ -1,0 +1,31 @@
+# Dependencies and generated output
+node_modules/
+coverage/
+dist/
+build/
+
+# Local exports and user data
+exports/
+downloads/
+attachments/
+conversations/
+*.chatgpt-turn.md
+*.chatgpt-turn.json
+*.chatgpt-selection.md
+*.chatgpt-selection.json
+*.chatgpt-conversation.md
+*.chatgpt-conversation.json
+
+# Local configuration and secrets
+.env
+.env.*
+*.pem
+*.key
+*.crt
+
+# Logs and editor/system files
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
+.vscode/
