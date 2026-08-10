@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <code>v0.3.13</code>
+  <code>v0.3.15</code>
   ·
   <code>Tampermonkey</code>
   ·
@@ -29,7 +29,7 @@
 
 | 操作 | 导出范围 | 适合场景 |
 | --- | --- | --- |
-| **完整导出** | 当前一条可见的 Assistant 回复 | 保存一条答案及其页面可见的展开内容 |
+| **单条导出** | 当前一条可见的 Assistant 回复 | 保存一条答案及其页面可见的展开内容 |
 | **批量导出** | 勾选的 User / Assistant 消息 | 只保留一段对话中的重点消息 |
 | **导出完整会话** | 自动增量扫描并确认边界后的整段会话 | 保存完整聊天记录 |
 
@@ -48,7 +48,7 @@
 
 ### 导出一条回复
 
-在 Assistant 回复下方点击 **完整导出**，浏览器会分别保存 Markdown 和 JSON 文件。
+在 Assistant 回复下方点击 **单条导出**，浏览器会分别保存 Markdown 和 JSON 文件。
 
 ### 选择导出
 
@@ -91,6 +91,15 @@ ChatGPT 页面 DOM
 
 完整会话 JSON 使用 `discovery_status: "complete"` 表示边界已确认；消息本身保留 `role`、`message_id`、`content_markdown` 和 `capture_status` 等字段。
 
+Markdown 消息标题使用序号前置格式，例如：
+
+```markdown
+### 1 · 👤 用户消息
+### 2 · 🤖 GPT 消息
+```
+
+其中 `GPT` 只是 Markdown 中更直观的展示名称；JSON 仍使用 `role: "assistant"`。
+
 ## 使用边界与隐私
 
 脚本只读取当前页面 DOM 中用户可见，或由正常网页 UI 展开后可见的内容。它不会读取：
@@ -121,6 +130,6 @@ node --check chatgpt-full-exporter.user.js
 
 ## 状态与许可证
 
-当前候选基线为 `v0.3.13`，后续功能通过新的版本号和 Git tag 管理。
+当前候选基线为 `v0.3.15`，后续功能通过新的版本号和 Git tag 管理。
 
-当前仓库候选尚未指定开源许可证，因此在许可证确认前不应作为公开开源项目发布。公开前需要确认代码与文档的发布权，并补充正式许可证文件。
+本项目采用 [MIT License](./LICENSE) 发布。

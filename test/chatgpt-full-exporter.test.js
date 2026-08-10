@@ -35,6 +35,7 @@ const {
   advanceConversationScroll,
   discoverConversationBoundary,
   discoverAndCaptureConversation,
+  waitForConversationBottom,
   waitForDocumentVisible,
   createActiveClock,
   locateConversationMessages,
@@ -52,6 +53,7 @@ const {
   exportSelectedMessages,
   syncSelectionControls,
   injectBatchExportControls,
+  injectExportButton,
 } = require('../chatgpt-full-exporter.user.js');
 
 test('creates a complete conversation document with stable roles and indexes', () => {
@@ -95,7 +97,12 @@ test('renders conversation Markdown from the canonical document in role order', 
   });
   const markdown = renderConversationMarkdown(document);
   assert.match(markdown, /# ChatGPT Conversation Export/);
-  assert.ok(markdown.indexOf('role: "user"') < markdown.indexOf('role: "assistant"'));
+  assert.ok(markdown.indexOf('> role: `user`') < markdown.indexOf('> role: `assistant`'));
+  assert.match(markdown, /### 1 · 👤 用户消息/);
+  assert.match(markdown, /### 2 · 🤖 GPT 消息/);
+  assert.doesNotMatch(markdown, /### 👤 用户消息 · 1/);
+  assert.doesNotMatch(markdown, /### 🤖 Assistant 消息 · 2/);
+  assert.ok(markdown.indexOf('### 1 · 👤 用户消息') < markdown.indexOf('### 2 · 🤖 GPT 消息'));
   assert.match(markdown, /用户内容/);
   assert.match(markdown, /助手内容/);
 });
@@ -126,10 +133,42 @@ test('renders loaded-message Markdown with explicit role labels', () => {
     ],
   });
   const markdown = renderLoadedMessagesMarkdown(document);
-  assert.match(markdown, /role: "user"/);
-  assert.match(markdown, /role: "assistant"/);
+  assert.match(markdown, /> role: `user`/);
+  assert.match(markdown, /> role: `assistant`/);
   assert.match(markdown, /discovery_status: loaded/);
-  assert.ok(markdown.indexOf('role: "user"') < markdown.indexOf('role: "assistant"'));
+  assert.match(markdown, /### 1 · 👤 用户消息/);
+  assert.match(markdown, /### 2 · 🤖 GPT 消息/);
+  assert.doesNotMatch(markdown, /### 🤖 Assistant 消息 · 2/);
+  assert.ok(markdown.indexOf('> role: `user`') < markdown.indexOf('> role: `assistant`'));
+});
+
+test('uses the single-export wording for an Assistant reply button', () => {
+  const makeNode = () => ({
+    ownerDocument: null,
+    children: [],
+    attributes: {},
+    style: {},
+    setAttribute(name, value) { this.attributes[name] = String(value); },
+    getAttribute(name) { return this.attributes[name] == null ? null : this.attributes[name]; },
+    addEventListener() {},
+    appendChild(child) {
+      child.parentElement = this;
+      this.children.push(child);
+    },
+    querySelectorAll() { return []; },
+  });
+  const documentObject = {
+    createElement() {
+      const node = makeNode();
+      node.ownerDocument = documentObject;
+      return node;
+    },
+  };
+  const turn = makeNode();
+  turn.ownerDocument = documentObject;
+  const button = injectExportButton(turn);
+  assert.equal(button.textContent, '单条导出');
+  assert.equal(button.attributes['aria-label'], '单条导出此 Assistant 回复');
 });
 
 test('selects all currently loaded messages and remains idempotent', () => {
@@ -202,7 +241,7 @@ test('replaces a stale conversation toolbar that lacks the current cancel contro
   };
   const toolbar = injectBatchExportControls(documentObject);
   assert.equal(oldToolbar.removed, true);
-  assert.equal(toolbar.attributes['data-full-exporter-toolbar-version'], '0.3.13');
+  assert.equal(toolbar.attributes['data-full-exporter-toolbar-version'], '0.3.14');
   assert.ok(toolbar.children.some((child) => child.attributes['data-full-exporter-selection-cancel'] === '1'));
 });
 
@@ -537,6 +576,74 @@ test('captures both directions incrementally and restores the original position 
   assert.equal(target.scrollTop, 100);
 });
 
+test('waits for the user to reach the conversation bottom before starting', async () => {
+  const listeners = new Map();
+  const target = {
+    scrollTop: 100,
+    scrollHeight: 400,
+    clientHeight: 100,
+    addEventListener(type, listener) { listeners.set(type, listener); },
+    removeEventListener(type, listener) {
+      if (listeners.get(type) === listener) listeners.delete(type);
+    },
+  };
+  const context = {
+    target,
+    isWindow: false,
+    document: { hidden: false },
+  };
+  let cancelled = false;
+  let settled = false;
+  const pending = waitForConversationBottom(context, {
+    pollInterval: 1000,
+    isCancelled: () => cancelled,
+  }).then((result) => {
+    settled = true;
+    return result;
+  });
+  await Promise.resolve();
+  assert.equal(settled, false);
+  assert.equal(typeof listeners.get('scroll'), 'function');
+  target.scrollTop = 300;
+  listeners.get('scroll')();
+  assert.equal(await pending, true);
+  assert.equal(listeners.has('scroll'), false);
+
+  target.scrollTop = 100;
+  cancelled = false;
+  const cancelledPending = waitForConversationBottom(context, {
+    pollInterval: 1000,
+    isCancelled: () => cancelled,
+  });
+  cancelled = true;
+  listeners.get('scroll')();
+  assert.equal(await cancelledPending, false);
+  assert.equal(listeners.has('scroll'), false);
+});
+
+test('scans only toward older messages after the bottom boundary is confirmed', async () => {
+  const directions = [];
+  const target = {
+    scrollTop: 300,
+    scrollHeight: 400,
+    clientHeight: 100,
+    scrollLeft: 0,
+  };
+  const data = await discoverAndCaptureConversation({}, {
+    scanDirection: 'older',
+    initialBoundaryConfirmed: true,
+    snapshot: { target, top: 300, left: 0, isWindow: false },
+    capturePass: async () => ({ addedCount: 1, descriptors: [], unresolvedCount: 0 }),
+    discoverBoundary: async (_root, direction) => {
+      directions.push(direction);
+      return { direction, boundaryConfirmed: true, passes: 2, addedCount: 1, unresolvedCount: 0 };
+    },
+    restore: () => true,
+  });
+  assert.deepEqual(directions, ['older']);
+  assert.equal(data.export.discovery_status, 'complete');
+});
+
 test('does not claim a complete conversation when a boundary cannot be confirmed', async () => {
   await assert.rejects(
     discoverAndCaptureConversation({}, {
@@ -635,6 +742,7 @@ test('cancelled conversation export restores state and does not call the downloa
   try {
     const result = await enterConversationExport(documentObject, {
       state,
+      waitForBottom: async () => true,
       discover: async () => {
         cancelConversationExport(documentObject);
         throw Object.assign(new Error('cancelled'), { code: 'CONVERSATION_CANCELLED' });
@@ -661,6 +769,7 @@ test('lets the in-progress state render before conversation discovery begins', a
   try {
     const result = await enterConversationExport(documentObject, {
       state,
+      waitForBottom: async () => true,
       waitForRender: async () => { renderWaited = true; },
       snapshot: { target: { scrollTop: 10, scrollLeft: 0 }, top: 10, left: 0, isWindow: false },
       discover: async () => {
@@ -683,6 +792,32 @@ test('lets the in-progress state render before conversation discovery begins', a
   }
 });
 
+test('shows the bottom instruction before starting the upward conversation scan', async () => {
+  const documentObject = {};
+  const state = createBatchSelectionState(documentObject);
+  let statusWhileWaiting = '';
+  let discoveryOptions = null;
+  const result = await enterConversationExport(documentObject, {
+    state,
+    waitForRender: async () => {},
+    snapshot: { target: { scrollTop: 10, scrollLeft: 0 }, top: 10, left: 0, isWindow: false },
+    waitForBottom: async () => {
+      statusWhileWaiting = state.status;
+      return true;
+    },
+    discover: async (_root, options) => {
+      discoveryOptions = options;
+      return createConversationExportDocument({ discoveryStatus: 'complete', messages: [] });
+    },
+    download: async () => {},
+    restore: () => true,
+  });
+  assert.ok(result);
+  assert.equal(statusWhileWaiting, '请将页面拖动到最下方，导出将自动开始… 已发现 0 条消息');
+  assert.equal(discoveryOptions.scanDirection, 'older');
+  assert.equal(discoveryOptions.initialBoundaryConfirmed, true);
+});
+
 test('keeps a diagnostic message for an unclassified conversation failure', async () => {
   const documentObject = {};
   const state = createBatchSelectionState(documentObject);
@@ -691,6 +826,7 @@ test('keeps a diagnostic message for an unclassified conversation failure', asyn
   try {
     const result = await enterConversationExport(documentObject, {
       state,
+      waitForBottom: async () => true,
       waitForRender: async () => {},
       snapshot: { target: { scrollTop: 10, scrollLeft: 0 }, top: 10, left: 0, isWindow: false },
       discover: async () => { throw new Error('synthetic failure'); },
@@ -711,6 +847,7 @@ test('preserves conversation boundary diagnostics in the visible failure status'
   try {
     const result = await enterConversationExport(documentObject, {
       state,
+      waitForBottom: async () => true,
       waitForRender: async () => {},
       snapshot: { target: { scrollTop: 10, scrollLeft: 0 }, top: 10, left: 0, isWindow: false },
       discover: async () => {
@@ -737,6 +874,7 @@ test('separates toolbar selection state from conversation capture state', async 
   let receivedCaptureState = null;
   const result = await enterConversationExport(documentObject, {
     state: toolbarState,
+    waitForBottom: async () => true,
     waitForRender: async () => {},
     snapshot: { target: { scrollTop: 10, scrollLeft: 0 }, top: 10, left: 0, isWindow: false },
     discover: async (_root, options) => {
@@ -766,6 +904,7 @@ test('uses the canonical discovered message count before downloading', async () 
 
   await enterConversationExport(documentObject, {
     state,
+    waitForBottom: async () => true,
     waitForRender: async () => {},
     snapshot: { target: { scrollTop: 10, scrollLeft: 0 }, top: 10, left: 0, isWindow: false },
     discover: async () => data,
@@ -788,7 +927,12 @@ test('creates a role-labelled selection document and Markdown in message order',
   assert.equal(document.schema_version, '0.2');
   assert.deepEqual(document.messages.map((message) => message.role), ['user', 'assistant']);
   const markdown = renderSelectionMarkdown(document);
-  assert.ok(markdown.indexOf('role: "user"') < markdown.indexOf('role: "assistant"'));
+  assert.ok(markdown.indexOf('> role: `user`') < markdown.indexOf('> role: `assistant`'));
+  assert.match(markdown, /### 1 · 👤 用户消息/);
+  assert.match(markdown, /### 2 · 🤖 GPT 消息/);
+  assert.doesNotMatch(markdown, /### 👤 用户消息 · 1/);
+  assert.doesNotMatch(markdown, /### 🤖 Assistant 消息 · 2/);
+  assert.ok(markdown.indexOf('### 1 · 👤 用户消息') < markdown.indexOf('### 2 · 🤖 GPT 消息'));
   assert.match(markdown, /测试/);
   assert.match(markdown, /完成测试/);
 });
