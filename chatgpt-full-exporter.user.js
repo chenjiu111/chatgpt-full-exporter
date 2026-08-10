@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChatGPT Full Exporter v0.3
 // @namespace    local.chatgpt-full-exporter
-// @version      0.3.13
+// @version      0.3.15
 // @description  Export one Assistant reply, selected User and Assistant messages, or the complete visible conversation as Markdown and JSON.
 // @match        https://chatgpt.com/*
 // @grant        GM_download
@@ -42,7 +42,7 @@
     stallPasses: 3,
   };
 
-  const TOOLBAR_VERSION = '0.3.13';
+  const TOOLBAR_VERSION = '0.3.14';
 
   const batchStates = new WeakMap();
 
@@ -221,6 +221,38 @@
     return cleanInlineText(value).replace(/\|/g, '\\|') || '(empty)';
   }
 
+  function appendMessageMarkdown(output, message, index) {
+    const role = message && message.role === 'assistant' ? 'assistant' : 'user';
+    const heading = role === 'assistant'
+      ? `### ${index + 1} · 🤖 GPT 消息`
+      : `### ${index + 1} · 👤 用户消息`;
+    output.push(
+      '---',
+      '',
+      heading,
+      '',
+      `> role: \`${role}\``,
+      '',
+      cleanText(message && (message.content_markdown || message.text) || '') || '_(empty)_',
+      '',
+    );
+    if (role === 'assistant' && Array.isArray(message.sections) && message.sections.length > 0) {
+      output.push('#### Expanded Sections', '');
+      message.sections.forEach((section, sectionIndex) => {
+        output.push(
+          `##### Section ${sectionIndex + 1}: ${cleanText(section.label || '') || '(unnamed)'}`,
+          '',
+          `- semantic_type: ${safeMetadata(section.semantic_type || 'unknown')}`,
+          `- original_state: ${safeMetadata(section.original_state || 'collapsed')}`,
+          `- capture_status: ${safeMetadata(section.capture_status || 'captured')}`,
+          '',
+          cleanText(section.content_text || '') || '_(empty)_',
+          '',
+        );
+      });
+    }
+  }
+
   function renderMarkdown(document) {
     const data = document || {};
     const conversation = data.conversation || {};
@@ -329,31 +361,7 @@
       '## Messages',
       '',
     ];
-    messages.forEach((message, index) => {
-      output.push(
-        `### Message ${index + 1}`,
-        '',
-        `role: "${message.role}"`,
-        '',
-        cleanText(message.content_markdown || message.text || '') || '_(empty)_',
-        '',
-      );
-      if (message.role === 'assistant' && Array.isArray(message.sections) && message.sections.length > 0) {
-        output.push('#### Expanded Sections', '');
-        message.sections.forEach((section, sectionIndex) => {
-          output.push(
-            `##### Section ${sectionIndex + 1}: ${cleanText(section.label || '') || '(unnamed)'}`,
-            '',
-            `- semantic_type: ${safeMetadata(section.semantic_type || 'unknown')}`,
-            `- original_state: ${safeMetadata(section.original_state || 'collapsed')}`,
-            `- capture_status: ${safeMetadata(section.capture_status || 'captured')}`,
-            '',
-            cleanText(section.content_text || '') || '_(empty)_',
-            '',
-          );
-        });
-      }
-    });
+    messages.forEach((message, index) => appendMessageMarkdown(output, message, index));
     return `${output.join('\n').replace(/\n{3,}/g, '\n\n').trim()}\n`;
   }
 
@@ -426,31 +434,7 @@
       '## Messages',
       '',
     ];
-    messages.forEach((message, index) => {
-      output.push(
-        `### Message ${index + 1}`,
-        '',
-        `role: "${message.role}"`,
-        '',
-        cleanText(message.content_markdown || message.text || '') || '_(empty)_',
-        '',
-      );
-      if (message.role === 'assistant' && Array.isArray(message.sections) && message.sections.length > 0) {
-        output.push('#### Expanded Sections', '');
-        message.sections.forEach((section, sectionIndex) => {
-          output.push(
-            `##### Section ${sectionIndex + 1}: ${cleanText(section.label || '') || '(unnamed)'}`,
-            '',
-            `- semantic_type: ${safeMetadata(section.semantic_type || 'unknown')}`,
-            `- original_state: ${safeMetadata(section.original_state || 'collapsed')}`,
-            `- capture_status: ${safeMetadata(section.capture_status || 'captured')}`,
-            '',
-            cleanText(section.content_text || '') || '_(empty)_',
-            '',
-          );
-        });
-      }
-    });
+    messages.forEach((message, index) => appendMessageMarkdown(output, message, index));
     return `${output.join('\n').replace(/\n{3,}/g, '\n\n').trim()}\n`;
   }
 
@@ -1517,6 +1501,58 @@
     return direction === 'older' ? metrics.top <= 1 : metrics.top >= metrics.maxTop - 1;
   }
 
+  function waitForConversationBottom(context, options) {
+    const settings = options || {};
+    const target = context && context.target;
+    if (!target) return Promise.resolve(false);
+    const documentObject = context.document || (root && root.document);
+    const view = documentObject && documentObject.defaultView;
+    const eventTarget = context.isWindow && view ? view : target;
+    const pollInterval = Math.max(
+      25,
+      Number(settings.pollInterval) || DEFAULT_WAIT_OPTIONS.pollInterval,
+    );
+
+    return new Promise((resolve) => {
+      let settled = false;
+      let timer = null;
+      const cleanup = () => {
+        if (timer !== null) clearTimeout(timer);
+        timer = null;
+        if (eventTarget && typeof eventTarget.removeEventListener === 'function') {
+          eventTarget.removeEventListener('scroll', check);
+        }
+        if (documentObject && typeof documentObject.removeEventListener === 'function') {
+          documentObject.removeEventListener('visibilitychange', check);
+        }
+      };
+      const finish = (value) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(value);
+      };
+      const check = () => {
+        if (typeof settings.isCancelled === 'function' && settings.isCancelled()) {
+          finish(false);
+          return;
+        }
+        if (getScrollBoundary(context, 'newer')) {
+          finish(true);
+          return;
+        }
+        timer = setTimeout(check, pollInterval);
+      };
+      if (eventTarget && typeof eventTarget.addEventListener === 'function') {
+        eventTarget.addEventListener('scroll', check, { passive: true });
+      }
+      if (documentObject && typeof documentObject.addEventListener === 'function') {
+        documentObject.addEventListener('visibilitychange', check);
+      }
+      check();
+    });
+  }
+
   function advanceConversationScroll(context, direction, options) {
     const target = context && context.target;
     const settings = options || {};
@@ -1666,6 +1702,7 @@
 
   async function discoverAndCaptureConversation(rootElement, options) {
     const settings = options || {};
+    const scanDirection = settings.scanDirection === 'older' ? 'older' : 'both';
     const documentObject = resolveDocument(rootElement) || resolveDocument(settings.document) || (root && root.document);
     const captureState = settings.captureState || settings.state || createConversationCaptureState(documentObject);
     const snapshot = settings.snapshot || snapshotScrollContext(rootElement || documentObject, settings);
@@ -1687,28 +1724,47 @@
       }
       const initialCapture = await capturePass(rootElement, captureState, captureOptions);
       let unresolvedCount = Number(initialCapture && initialCapture.unresolvedCount || 0);
-      const newer = await discoverBoundary(rootElement, 'newer', captureState, {
-        ...settings,
-        capturePass,
-        isCancelled: captureOptions.isCancelled,
-        scrollContext: settings.scrollContext || snapshot,
-      });
-      const older = await discoverBoundary(rootElement, 'older', captureState, {
-        ...settings,
-        capturePass,
-        isCancelled: captureOptions.isCancelled,
-        scrollContext: settings.scrollContext || snapshot,
-      });
+      let newer = null;
+      let older = null;
+      if (scanDirection === 'older') {
+        if (settings.initialBoundaryConfirmed !== true) {
+          throw new ExporterError(
+            'CONVERSATION_START_BOUNDARY_UNCONFIRMED',
+            'The conversation bottom boundary was not confirmed before the upward scan.',
+          );
+        }
+        older = await discoverBoundary(rootElement, 'older', captureState, {
+          ...settings,
+          capturePass,
+          isCancelled: captureOptions.isCancelled,
+          scrollContext: settings.scrollContext || snapshot,
+        });
+      } else {
+        newer = await discoverBoundary(rootElement, 'newer', captureState, {
+          ...settings,
+          capturePass,
+          isCancelled: captureOptions.isCancelled,
+          scrollContext: settings.scrollContext || snapshot,
+        });
+        older = await discoverBoundary(rootElement, 'older', captureState, {
+          ...settings,
+          capturePass,
+          isCancelled: captureOptions.isCancelled,
+          scrollContext: settings.scrollContext || snapshot,
+        });
+      }
       if (
-        !newer || !newer.boundaryConfirmed ||
         !older || !older.boundaryConfirmed ||
+        (scanDirection !== 'older' && (!newer || !newer.boundaryConfirmed)) ||
         captureState.unresolvedCount > 0 ||
-        unresolvedCount + Number(newer.unresolvedCount || 0) + Number(older.unresolvedCount || 0) > 0
+        unresolvedCount + Number(newer && newer.unresolvedCount || 0) + Number(older && older.unresolvedCount || 0) > 0
       ) {
         const unresolvedTotal = captureState.unresolvedCount +
           unresolvedCount + Number(newer && newer.unresolvedCount || 0) + Number(older && older.unresolvedCount || 0);
         const reasons = [
-          !newer || !newer.boundaryConfirmed ? 'newer_boundary=unconfirmed' : '',
+          scanDirection !== 'older' && (!newer || !newer.boundaryConfirmed)
+            ? 'newer_boundary=unconfirmed'
+            : '',
           !older || !older.boundaryConfirmed ? 'older_boundary=unconfirmed' : '',
           unresolvedTotal > 0 ? `unresolved=${unresolvedTotal}` : '',
         ].filter(Boolean);
@@ -1952,17 +2008,31 @@
     if (state.active || state.exporting || state.conversationExporting) return null;
     state.options = { ...state.options, ...settings, document: documentValue };
     state.conversationExporting = true;
+    state.conversationAwaitingBottom = true;
     state.conversationCancelRequested = false;
-    state.status = '正在导出完整会话中… 已发现 0 条消息';
+    state.status = '请将页面拖动到最下方，导出将自动开始… 已发现 0 条消息';
     updateBatchToolbar(state);
     let snapshot = null;
     try {
       const waitForRender = settings.waitForRender || waitForBrowserPaint;
       await waitForRender(documentValue);
       snapshot = settings.snapshot || snapshotScrollContext(documentValue, state.options);
+      const waitForBottom = settings.waitForBottom || waitForConversationBottom;
+      const bottomConfirmed = await waitForBottom(snapshot, {
+        pollInterval: settings.bottomPollInterval,
+        isCancelled: () => state.conversationCancelRequested,
+      });
+      if (!bottomConfirmed) {
+        throw new ExporterError('CONVERSATION_CANCELLED', 'Conversation export cancelled.');
+      }
+      state.conversationAwaitingBottom = false;
+      state.status = '正在导出完整会话中… 已发现 0 条消息';
+      updateBatchToolbar(state);
       const discover = settings.discover || discoverAndCaptureConversation;
       const data = await discover(documentValue, {
         ...state.options,
+        scanDirection: settings.scanDirection || 'older',
+        initialBoundaryConfirmed: settings.initialBoundaryConfirmed !== false,
         state: captureState,
         captureState,
         isCancelled: () => state.conversationCancelRequested,
@@ -2007,6 +2077,7 @@
       const restore = settings.restore || restoreScrollContext;
       if (snapshot) restore(snapshot);
       state.conversationExporting = false;
+      state.conversationAwaitingBottom = false;
       state.conversationCancelRequested = false;
       updateBatchToolbar(state);
     }
@@ -2019,6 +2090,7 @@
       exporting: false,
       loadedSelection: false,
       conversationExporting: false,
+      conversationAwaitingBottom: false,
       conversationCancelRequested: false,
       selected: new Set(),
       controls: new Map(),
@@ -2446,9 +2518,9 @@
     if (!doc || typeof doc.createElement !== 'function') return null;
     const button = doc.createElement('button');
     button.type = 'button';
-    button.textContent = '完整导出';
+    button.textContent = '单条导出';
     button.setAttribute('data-full-exporter-button', '1');
-    button.setAttribute('aria-label', '完整导出此 Assistant 回复');
+    button.setAttribute('aria-label', '单条导出此 Assistant 回复');
     button.style.cssText = [
       'margin:8px 0 0 0',
       'padding:4px 9px',
@@ -2579,6 +2651,7 @@
     restoreScrollContext,
     getScrollBoundary,
     advanceConversationScroll,
+    waitForConversationBottom,
     discoverConversationBoundary,
     discoverAndCaptureConversation,
     downloadExport,
