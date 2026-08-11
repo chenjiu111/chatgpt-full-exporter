@@ -1,7 +1,7 @@
 # ChatGPT Full Exporter
 
 <p align="center">
-  <img src="./assets/readme/hero.svg" width="100%" alt="ChatGPT Full Exporter：从 ChatGPT 页面 DOM 捕获可见内容并导出为 Markdown 与 JSON">
+  <img src="./assets/readme/chatgpt-exporter-showcase.svg" width="100%" alt="ChatGPT Full Exporter：单条导出、选择导出和导出完整会话功能预览">
 </p>
 
 <p align="center">
@@ -117,7 +117,7 @@ Markdown 消息标题使用序号前置格式，例如：
 | --- | --- |
 | [`chatgpt-full-exporter.user.js`](./chatgpt-full-exporter.user.js) | userscript 源码 |
 | [`test/chatgpt-full-exporter.test.js`](./test/chatgpt-full-exporter.test.js) | Node.js 内置测试 |
-| [`assets/readme/hero.svg`](./assets/readme/hero.svg) | README 项目原生视觉与导出流程图 |
+| [`assets/readme/chatgpt-exporter-showcase.svg`](./assets/readme/chatgpt-exporter-showcase.svg) | 三种导出方式的功能预览图 |
 | `*.schema.example.json` | 三种导出模式的 JSON 结构示例 |
 
 ## 验证
