@@ -207,6 +207,123 @@ test('injects the automatic conversation export action alongside batch selection
   assert.ok(toolbar.children.some((child) => child.attributes['data-full-exporter-conversation-export'] === '1'));
 });
 
+test('persists the JSON export checkbox and defaults to enabled', () => {
+  const previousGetValue = globalThis.GM_getValue;
+  const previousSetValue = globalThis.GM_setValue;
+  let storedValue;
+  const writes = [];
+  const makeNode = (tagName) => ({
+    tagName: String(tagName || 'div').toUpperCase(),
+    children: [],
+    attributes: {},
+    style: {},
+    listeners: {},
+    hidden: false,
+    disabled: false,
+    checked: false,
+    textContent: '',
+    setAttribute(name, value) { this.attributes[name] = String(value); },
+    getAttribute(name) { return this.attributes[name] == null ? null : this.attributes[name]; },
+    appendChild(child) { child.parentElement = this; this.children.push(child); },
+    addEventListener(type, handler) { this.listeners[type] = handler; },
+    querySelectorAll() { return []; },
+  });
+  const makeDocument = () => {
+    const documentObject = {
+      body: makeNode('body'),
+      createElement(tagName) {
+        const node = makeNode(tagName);
+        node.ownerDocument = documentObject;
+        return node;
+      },
+      querySelectorAll() { return []; },
+    };
+    return documentObject;
+  };
+  const findCheckbox = (node) => {
+    if (!node) return null;
+    if (node.attributes && node.attributes['data-full-exporter-export-json'] === '1') return node;
+    for (const child of node.children || []) {
+      const match = findCheckbox(child);
+      if (match) return match;
+    }
+    return null;
+  };
+  globalThis.GM_getValue = (_key, fallback) => storedValue === undefined ? fallback : storedValue;
+  globalThis.GM_setValue = (key, value) => {
+    writes.push([key, value]);
+    storedValue = value;
+  };
+  try {
+    const firstCheckbox = findCheckbox(injectBatchExportControls(makeDocument()));
+    assert.ok(firstCheckbox);
+    assert.equal(firstCheckbox.checked, true);
+    firstCheckbox.checked = false;
+    firstCheckbox.listeners.change({ target: firstCheckbox });
+    assert.deepEqual(writes, [['chatgpt-full-exporter.export-json', false]]);
+
+    const secondCheckbox = findCheckbox(injectBatchExportControls(makeDocument()));
+    assert.equal(secondCheckbox.checked, false);
+  } finally {
+    if (previousGetValue === undefined) delete globalThis.GM_getValue;
+    else globalThis.GM_getValue = previousGetValue;
+    if (previousSetValue === undefined) delete globalThis.GM_setValue;
+    else globalThis.GM_setValue = previousSetValue;
+  }
+});
+
+test('falls back to enabled JSON export when persistence APIs fail', () => {
+  const previousGetValue = globalThis.GM_getValue;
+  const previousSetValue = globalThis.GM_setValue;
+  const previousConsoleWarn = console.warn;
+  const makeNode = (tagName) => ({
+    tagName: String(tagName || 'div').toUpperCase(),
+    children: [],
+    attributes: {},
+    style: {},
+    listeners: {},
+    hidden: false,
+    disabled: false,
+    checked: false,
+    textContent: '',
+    setAttribute(name, value) { this.attributes[name] = String(value); },
+    getAttribute(name) { return this.attributes[name] == null ? null : this.attributes[name]; },
+    appendChild(child) { child.parentElement = this; this.children.push(child); },
+    addEventListener(type, handler) { this.listeners[type] = handler; },
+    querySelectorAll() { return []; },
+  });
+  const documentObject = {
+    body: makeNode('body'),
+    createElement(tagName) {
+      const node = makeNode(tagName);
+      node.ownerDocument = documentObject;
+      return node;
+    },
+    querySelectorAll() { return []; },
+  };
+  globalThis.GM_getValue = () => { throw new Error('settings unavailable'); };
+  globalThis.GM_setValue = () => { throw new Error('settings unavailable'); };
+  console.warn = () => {};
+  try {
+    const toolbar = injectBatchExportControls(documentObject);
+    const checkbox = toolbar.children.reduce((found, child) => found || (
+      child.attributes && child.attributes['data-full-exporter-export-json'] === '1'
+        ? child
+        : (child.children || []).find((nested) => (
+          nested.attributes && nested.attributes['data-full-exporter-export-json'] === '1'
+        ))
+    ), null);
+    assert.ok(checkbox);
+    assert.equal(checkbox.checked, true);
+  } finally {
+    if (previousGetValue === undefined) delete globalThis.GM_getValue;
+    else globalThis.GM_getValue = previousGetValue;
+    if (previousSetValue === undefined) delete globalThis.GM_setValue;
+    else globalThis.GM_setValue = previousSetValue;
+    console.warn = previousConsoleWarn;
+  }
+});
+
 test('replaces a stale conversation toolbar that lacks the current cancel control', () => {
   const makeNode = (attributes = {}) => ({
     children: [],
@@ -241,7 +358,7 @@ test('replaces a stale conversation toolbar that lacks the current cancel contro
   };
   const toolbar = injectBatchExportControls(documentObject);
   assert.equal(oldToolbar.removed, true);
-  assert.equal(toolbar.attributes['data-full-exporter-toolbar-version'], '0.3.14');
+  assert.equal(toolbar.attributes['data-full-exporter-toolbar-version'], '0.3.17');
   assert.ok(toolbar.children.some((child) => child.attributes['data-full-exporter-selection-cancel'] === '1'));
 });
 
@@ -354,7 +471,7 @@ test('confirms a direction only after a stable boundary pass with no new message
   assert.equal(result.passes, 2);
 });
 
-test('waits for the DOM to settle after each scroll advance before rescanning', async () => {
+test('waits once for DOM stability after each scroll advance', async () => {
   const target = {
     scrollTop: 0,
     scrollHeight: 500,
@@ -385,9 +502,13 @@ test('waits for the DOM to settle after each scroll advance before rescanning', 
   assert.ok(firstScrolledCapture >= 0);
   assert.ok(postScrollStable >= 0);
   assert.ok(postScrollStable < firstScrolledCapture);
+  assert.deepEqual(
+    events.filter((event) => event.type === 'stable').map((event) => event.top),
+    [200, 400],
+  );
 });
 
-test('keeps DOM stability timeout separate from the full conversation scan timeout', async () => {
+test('keeps the post-scroll DOM stability timeout separate from the full conversation scan timeout', async () => {
   const target = {
     scrollTop: 0,
     scrollHeight: 300,
@@ -412,7 +533,7 @@ test('keeps DOM stability timeout separate from the full conversation scan timeo
     },
   });
   assert.equal(result.boundaryConfirmed, true);
-  assert.deepEqual(stableTimeouts, [4000, 4000]);
+  assert.deepEqual(stableTimeouts, [4000]);
 });
 
 test('keeps scanning a long direction while the scroll target continues to advance', async () => {
@@ -692,6 +813,7 @@ test('shows an explicit whole-conversation export state while scanning', () => {
     conversationButton: { hidden: false, disabled: false, textContent: '' },
     exportButton: { hidden: false, disabled: false, textContent: '' },
     cancelButton: { hidden: true, disabled: false, textContent: '' },
+    exportJsonToggle: { checked: true, disabled: false },
     count: { hidden: false, textContent: '' },
     foregroundHint: { hidden: true, textContent: '' },
     status: { textContent: '' },
@@ -705,12 +827,15 @@ test('shows an explicit whole-conversation export state while scanning', () => {
   assert.equal(state.toolbar.cancelButton.hidden, false);
   assert.equal(state.toolbar.cancelButton.textContent, '取消导出');
   assert.equal(state.toolbar.count.hidden, true);
+  assert.equal(state.toolbar.exportJsonToggle.checked, true);
+  assert.equal(state.toolbar.exportJsonToggle.disabled, true);
   assert.equal(state.toolbar.foregroundHint.hidden, false);
   assert.equal(state.toolbar.foregroundHint.textContent, '请保持 ChatGPT 页面在前台运行');
   assert.equal(state.toolbar.status.textContent, '正在导出完整会话中…');
   state.conversationExporting = false;
   updateBatchToolbar(state);
   assert.equal(state.toolbar.foregroundHint.hidden, true);
+  assert.equal(state.toolbar.exportJsonToggle.disabled, false);
 });
 
 test('hides the complete conversation action while batch selection is active', () => {
@@ -1682,6 +1807,64 @@ test('queues Markdown before JSON until the first download completes', async () 
   }
 });
 
+test('skips JSON downloads and the inter-file wait when JSON export is disabled', async () => {
+  const previousDocument = globalThis.document;
+  const previousDownload = globalThis.GM_download;
+  const previousSetTimeout = globalThis.setTimeout;
+  const calls = [];
+  const delays = [];
+  globalThis.document = {};
+  globalThis.GM_download = (options) => {
+    calls.push(options.name);
+    options.onload();
+  };
+  globalThis.setTimeout = (callback, delay) => {
+    delays.push(delay);
+    callback();
+    return 0;
+  };
+  try {
+    await downloadExport(
+      {
+        exported_at: '2026-08-09T00:00:00.000Z',
+        conversation: { url: '', title: '' },
+        turn: { turn_index: 0, text: '', sections: [] },
+      },
+      { document: globalThis.document, baseName: 'single', exportJson: false },
+    );
+    await downloadSelectionExport(
+      createSelectionExportDocument({
+        exportedAt: '2026-08-09T00:00:00.000Z',
+        messages: [normalizeSelectionMessage({ role: 'user', text: '选择内容' })],
+      }),
+      { document: globalThis.document, baseName: 'selection', exportJson: false },
+    );
+    await downloadLoadedMessagesExport(
+      createLoadedMessagesExportDocument({
+        exportedAt: '2026-08-09T00:00:00.000Z',
+        messages: [normalizeConversationMessage({ role: 'user', text: '已加载内容' })],
+      }),
+      { document: globalThis.document, baseName: 'loaded', exportJson: false },
+    );
+    await downloadConversationExport(
+      createConversationExportDocument({
+        exportedAt: '2026-08-09T00:00:00.000Z',
+        discoveryStatus: 'complete',
+        messages: [normalizeConversationMessage({ role: 'user', text: '会话内容' })],
+      }),
+      { document: globalThis.document, baseName: 'conversation', exportJson: false },
+    );
+    assert.deepEqual(calls, ['single.md', 'selection.md', 'loaded.md', 'conversation.md']);
+    assert.deepEqual(delays, []);
+  } finally {
+    if (previousDocument === undefined) delete globalThis.document;
+    else globalThis.document = previousDocument;
+    if (previousDownload === undefined) delete globalThis.GM_download;
+    else globalThis.GM_download = previousDownload;
+    globalThis.setTimeout = previousSetTimeout;
+  }
+});
+
 test('downloads selection Markdown before JSON with a selection filename base', async () => {
   const previousDocument = globalThis.document;
   const previousDownload = globalThis.GM_download;
@@ -1788,6 +1971,43 @@ test('exports selected messages and clears selection UI state after download', a
   assert.equal(state.active, false);
   assert.equal(state.selected.size, 0);
   assert.equal(state.controls.size, 0);
+});
+
+test('passes the JSON preference snapshot to selected-message export', async () => {
+  const userElement = {};
+  const state = createBatchSelectionState({});
+  state.active = true;
+  state.exportJson = false;
+  state.selected.add(userElement);
+  let receivedOptions = null;
+  await exportSelectedMessages(state, {
+    descriptors: [{ element: userElement, role: 'user' }],
+    extractUser: async () => ({ role: 'user', text: '只导出 Markdown', content_markdown: '只导出 Markdown' }),
+    downloadSelection: async (_data, options) => {
+      receivedOptions = options;
+      return ['sample.md'];
+    },
+  });
+  assert.equal(receivedOptions.exportJson, false);
+});
+
+test('passes the JSON preference snapshot to conversation export', async () => {
+  const documentObject = {};
+  const state = createBatchSelectionState(documentObject);
+  state.exportJson = false;
+  let receivedOptions = null;
+  await enterConversationExport(documentObject, {
+    state,
+    waitForBottom: async () => true,
+    waitForRender: async () => {},
+    snapshot: { target: { scrollTop: 10, scrollLeft: 0 }, top: 10, left: 0, isWindow: false },
+    discover: async () => createConversationExportDocument({ discoveryStatus: 'complete', messages: [] }),
+    download: async (_data, options) => {
+      receivedOptions = options;
+    },
+    restore: () => true,
+  });
+  assert.equal(receivedOptions.exportJson, false);
 });
 
 test('exports full-select state as a loaded-message document', async () => {

@@ -6,11 +6,11 @@
 
 <p align="center">
   <strong>把 ChatGPT 网页里的可见对话，整理成可读、可复用的聊天记录。</strong><br>
-  单条导出、选择导出、完整会话导出，均在浏览器本地生成 Markdown 与 JSON。
+  单条导出、选择导出、完整会话导出，均在浏览器本地生成 Markdown；可按设置选择是否同时生成 JSON。
 </p>
 
 <p align="center">
-  <code>v0.3.15</code>
+  <code>v0.3.17</code>
   ·
   <code>Tampermonkey</code>
   ·
@@ -33,10 +33,11 @@
 | **批量导出** | 勾选的 User / Assistant 消息 | 只保留一段对话中的重点消息 |
 | **导出完整会话** | 自动增量扫描并确认边界后的整段会话 | 保存完整聊天记录 |
 
-所有导出都生成两份文件：
+Markdown 始终生成；JSON 默认生成，也可以通过工具栏中的“同时导出 JSON”开关关闭：
 
 - **Markdown**：适合阅读、归档和继续编辑；消息使用 `role: "user"` / `role: "assistant"` 标注角色。
-- **JSON**：适合程序处理，包含会话元数据、消息顺序、捕获状态和可展开区段。
+- **JSON**：默认生成，适合程序处理，包含会话元数据、消息顺序、捕获状态和可展开区段。
+- 取消勾选后，单条、批量、已加载消息和完整会话四种模式都只保存 Markdown；设置会跨刷新保持。
 
 ## 安装
 
@@ -48,7 +49,7 @@
 
 ### 导出一条回复
 
-在 Assistant 回复下方点击 **单条导出**，浏览器会分别保存 Markdown 和 JSON 文件。
+在 Assistant 回复下方点击 **单条导出**。工具栏中的“同时导出 JSON”默认勾选；保持勾选会保存 Markdown 和 JSON，取消后只保存 Markdown。
 
 ### 选择导出
 
@@ -130,6 +131,6 @@ node --check chatgpt-full-exporter.user.js
 
 ## 状态与许可证
 
-当前候选基线为 `v0.3.15`，后续功能通过新的版本号和 Git tag 管理。
+当前公开版本为 `v0.3.17`，已完成真实 Chrome 验收；后续功能通过新的版本号和 Git tag 管理。
 
 本项目采用 [MIT License](./LICENSE) 发布。
