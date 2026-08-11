@@ -1,10 +1,12 @@
 // ==UserScript==
 // @name         ChatGPT Full Exporter v0.3
 // @namespace    local.chatgpt-full-exporter
-// @version      0.3.15
+// @version      0.3.17
 // @description  Export one Assistant reply, selected User and Assistant messages, or the complete visible conversation as Markdown and JSON.
 // @match        https://chatgpt.com/*
 // @grant        GM_download
+// @grant        GM_getValue
+// @grant        GM_setValue
 // ==/UserScript==
 
 (function attachExporter(root, factory) {
@@ -42,9 +44,54 @@
     stallPasses: 3,
   };
 
-  const TOOLBAR_VERSION = '0.3.14';
+  const TOOLBAR_VERSION = '0.3.17';
+  const EXPORT_JSON_SETTING_KEY = 'chatgpt-full-exporter.export-json';
+  const DEFAULT_EXPORT_JSON = true;
 
   const batchStates = new WeakMap();
+
+  function readExportJsonPreference() {
+    const getter = root && root.GM_getValue;
+    if (typeof getter !== 'function') return DEFAULT_EXPORT_JSON;
+    try {
+      const value = getter(EXPORT_JSON_SETTING_KEY, DEFAULT_EXPORT_JSON);
+      return typeof value === 'boolean' ? value : DEFAULT_EXPORT_JSON;
+    } catch (error) {
+      if (root.console && typeof root.console.warn === 'function') {
+        root.console.warn('ChatGPT Full Exporter could not read the JSON export setting.', error);
+      }
+      return DEFAULT_EXPORT_JSON;
+    }
+  }
+
+  function writeExportJsonPreference(value) {
+    const setter = root && root.GM_setValue;
+    if (typeof setter !== 'function') return;
+    try {
+      const result = setter(EXPORT_JSON_SETTING_KEY, value === true);
+      if (result && typeof result.catch === 'function') {
+        result.catch((error) => {
+          if (root.console && typeof root.console.warn === 'function') {
+            root.console.warn('ChatGPT Full Exporter could not save the JSON export setting.', error);
+          }
+        });
+      }
+    } catch (error) {
+      if (root.console && typeof root.console.warn === 'function') {
+        root.console.warn('ChatGPT Full Exporter could not save the JSON export setting.', error);
+      }
+    }
+  }
+
+  function getStateExportJson(state) {
+    return !state || state.exportJson !== false;
+  }
+
+  function getDocumentExportJson(documentObject) {
+    const documentValue = resolveDocument(documentObject) || documentObject || (root && root.document);
+    const state = documentValue && batchStates.get(documentValue);
+    return state ? getStateExportJson(state) : readExportJsonPreference();
+  }
 
   class ExporterError extends Error {
     constructor(code, message) {
@@ -1660,13 +1707,6 @@
             unresolvedCount,
           };
         }
-        await ensureDocumentVisible();
-        if (typeof settings.waitForStable === 'function') {
-          await settings.waitForStable(rootElement, stableWaitOptions);
-        } else {
-          await waitForStableDom(rootElement || (captureState.document && captureState.document.body), stableWaitOptions);
-        }
-        await ensureDocumentVisible();
         const moved = advanceConversationScroll(context, direction, settings);
         if (!moved) {
           stalledPasses += 1;
@@ -1861,6 +1901,7 @@
     const doc = settings.document || (root && root.document);
     const files = [];
     files.push(await triggerBrowserDownload(renderMarkdown(data), `${base}.md`, 'text/markdown', doc));
+    if (settings.exportJson === false) return files;
     await new Promise((resolve) => setTimeout(resolve, 100));
     files.push(await triggerBrowserDownload(renderJson(data), `${base}.json`, 'application/json', doc));
     return files;
@@ -1873,6 +1914,7 @@
     const doc = settings.document || (root && root.document);
     const files = [];
     files.push(await triggerBrowserDownload(renderSelectionMarkdown(data), `${base}.md`, 'text/markdown', doc));
+    if (settings.exportJson === false) return files;
     await new Promise((resolve) => setTimeout(resolve, 100));
     files.push(await triggerBrowserDownload(renderJson(data), `${base}.json`, 'application/json', doc));
     return files;
@@ -1885,6 +1927,7 @@
     const doc = settings.document || (root && root.document);
     const files = [];
     files.push(await triggerBrowserDownload(renderConversationMarkdown(data), `${base}.md`, 'text/markdown', doc));
+    if (settings.exportJson === false) return files;
     await new Promise((resolve) => setTimeout(resolve, 100));
     files.push(await triggerBrowserDownload(renderJson(data), `${base}.json`, 'application/json', doc));
     return files;
@@ -1897,6 +1940,7 @@
     const doc = settings.document || (root && root.document);
     const files = [];
     files.push(await triggerBrowserDownload(renderLoadedMessagesMarkdown(data), `${base}.md`, 'text/markdown', doc));
+    if (settings.exportJson === false) return files;
     await new Promise((resolve) => setTimeout(resolve, 100));
     files.push(await triggerBrowserDownload(renderJson(data), `${base}.json`, 'application/json', doc));
     return files;
@@ -1942,6 +1986,7 @@
       return null;
     }
     const documentObject = settings.document || state.document || (root && root.document);
+    const exportJson = getStateExportJson(state);
     state.exporting = true;
     state.status = '';
     updateBatchToolbar(state);
@@ -1974,7 +2019,7 @@
       const downloader = state.loadedSelection
         ? settings.downloadLoadedSelection || downloadLoadedMessagesExport
         : settings.downloadSelection || downloadSelectionExport;
-      await downloader(data, { ...settings, document: documentObject });
+      await downloader(data, { ...settings, exportJson, document: documentObject });
       status = '已导出';
       return data;
     } catch (error) {
@@ -2004,6 +2049,7 @@
     const settings = options || {};
     const state = settings.state || batchStates.get(documentValue) || createBatchSelectionState(documentValue);
     const captureState = settings.captureState || createConversationCaptureState(documentValue);
+    const exportJson = getStateExportJson(state);
     batchStates.set(documentValue, state);
     if (state.active || state.exporting || state.conversationExporting) return null;
     state.options = { ...state.options, ...settings, document: documentValue };
@@ -2060,7 +2106,7 @@
       state.status = `正在导出完整会话中… 已发现 ${discoveredCount} 条消息`;
       updateBatchToolbar(state);
       const download = settings.download || downloadConversationExport;
-      await download(data, { ...state.options, document: documentValue });
+      await download(data, { ...state.options, exportJson, document: documentValue });
       state.status = '已导出';
       return data;
     } catch (error) {
@@ -2101,6 +2147,7 @@
       toolbar: null,
       status: '',
       options: {},
+      exportJson: readExportJsonPreference(),
     };
   }
 
@@ -2133,6 +2180,10 @@
       toolbar.cancelButton.hidden = !state.active && !state.conversationExporting;
       toolbar.cancelButton.disabled = state.exporting && !state.conversationExporting;
       toolbar.cancelButton.textContent = state.conversationExporting ? '取消导出' : '取消';
+    }
+    if (toolbar.exportJsonToggle) {
+      toolbar.exportJsonToggle.checked = getStateExportJson(state);
+      toolbar.exportJsonToggle.disabled = state.exporting || state.conversationExporting;
     }
     if (toolbar.foregroundHint) {
       toolbar.foregroundHint.hidden = !state.conversationExporting;
@@ -2181,6 +2232,35 @@
       toolbar.appendChild(button);
       return button;
     };
+    const exportJsonLabel = documentObject.createElement('label');
+    exportJsonLabel.setAttribute('data-full-exporter-export-json-label', '1');
+    exportJsonLabel.style.cssText = [
+      'display:inline-flex',
+      'align-items:center',
+      'gap:4px',
+      'white-space:nowrap',
+      'cursor:pointer',
+    ].join(';');
+    const exportJsonToggle = documentObject.createElement('input');
+    exportJsonToggle.type = 'checkbox';
+    exportJsonToggle.setAttribute('data-full-exporter-export-json', '1');
+    exportJsonToggle.setAttribute('aria-label', '同时导出 JSON');
+    exportJsonToggle.checked = getStateExportJson(state);
+    exportJsonToggle.addEventListener('change', () => {
+      const currentState = batchStates.get(documentObject) || state;
+      if (currentState.exporting || currentState.conversationExporting) {
+        updateBatchToolbar(currentState);
+        return;
+      }
+      currentState.exportJson = exportJsonToggle.checked !== false;
+      writeExportJsonPreference(currentState.exportJson);
+      updateBatchToolbar(currentState);
+    });
+    const exportJsonText = documentObject.createElement('span');
+    exportJsonText.textContent = '同时导出 JSON';
+    exportJsonLabel.appendChild(exportJsonToggle);
+    exportJsonLabel.appendChild(exportJsonText);
+    toolbar.appendChild(exportJsonLabel);
     const count = documentObject.createElement('span');
     count.setAttribute('data-full-exporter-selection-count', '1');
     const status = documentObject.createElement('span');
@@ -2228,6 +2308,7 @@
       conversationButton,
       exportButton,
       cancelButton,
+      exportJsonToggle,
       count,
       foregroundHint,
       status,
@@ -2257,12 +2338,15 @@
       queryAll(existing, '[data-full-exporter-select-all="1"]')[0];
     const existingForegroundHint = existing &&
       queryAll(existing, '[data-full-exporter-foreground-hint="1"]')[0];
+    const existingExportJsonToggle = existing &&
+      queryAll(existing, '[data-full-exporter-export-json="1"]')[0];
     if (existing && (
       !existingConversationButton ||
       !existingCancelButton ||
       existingToolbarVersion !== TOOLBAR_VERSION ||
       legacySelectAllButton ||
-      !existingForegroundHint
+      !existingForegroundHint ||
+      !existingExportJsonToggle
     )) {
       existing.remove();
       existing = null;
@@ -2537,7 +2621,10 @@
       button.textContent = '导出中…';
       try {
         const data = await extractTurn(turnElement, options);
-        await downloadExport(data, { document: doc });
+        await downloadExport(data, {
+          document: doc,
+          exportJson: getDocumentExportJson(doc),
+        });
         button.textContent = '已导出';
       } catch (error) {
         button.textContent = '导出失败';
