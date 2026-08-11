@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <strong>把 ChatGPT 网页里的可见对话，整理成可读、可复用的聊天记录。</strong><br>
+  <strong>把可见聊天内容整理成清晰、可复用的导出文件。</strong><br>
   单条导出、选择导出、完整会话导出，均在浏览器本地生成 Markdown；可按设置选择是否同时生成 JSON。
 </p>
 
