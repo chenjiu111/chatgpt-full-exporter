@@ -1,12 +1,12 @@
 # ChatGPT Full Exporter
 
 <p align="center">
-  <img src="./assets/readme/chatgpt-exporter-showcase.svg" width="100%" alt="ChatGPT Full Exporter：单条导出、选择导出和导出完整会话功能预览">
+  <img src="./assets/readme/chatgpt-exporter-showcase.svg" width="100%" alt="ChatGPT Full Exporter：单条导出、批量导出和导出完整会话功能预览">
 </p>
 
 <p align="center">
   <strong>把可见聊天内容整理成清晰、可复用的导出文件。</strong><br>
-  单条导出、选择导出、完整会话导出，均在浏览器本地生成 Markdown；可按设置选择是否同时生成 JSON。
+  单条导出、批量导出、完整会话导出，均在浏览器本地生成 Markdown；可按设置选择是否同时生成 JSON。
 </p>
 
 <p align="center">
@@ -52,7 +52,7 @@ Markdown 始终生成；JSON 默认生成，也可以通过工具栏中的“同
 
 在 Assistant 回复下方点击 **单条导出**。工具栏中的“同时导出 JSON”默认勾选；保持勾选会保存 Markdown 和 JSON，取消后只保存 Markdown。
 
-### 选择导出
+### 批量导出
 
 1. 点击页面右下角 **批量导出**。
 2. 勾选要保留的 User 或 Assistant 消息。
@@ -70,7 +70,7 @@ Markdown 始终生成；JSON 默认生成，也可以通过工具栏中的“同
 
 1. 在目标 Assistant 回复下方点击 **导出后续内容**。
 2. 导出期间保持 ChatGPT 页面在前台运行；工具栏会显示已发现的消息数量，并提供 **取消导出**。
-3. 脚本从当前 Assistant 回复开始，只向较新方向扫描，不包含锚点之前的消息。
+3. 脚本从当前 Assistant 回复开始向下导出，直到会话底部，不包含锚点之前的消息。
 4. 设置行中的 **导出后恢复页面状态** 默认开启；关闭后，成功导出会停留在扫描结束位置，取消或失败仍会恢复页面状态。
 
 该模式只读取当前页面 DOM 中可见的内容。正文中的文件引用名称可以保留，但不会通过悬浮卡片或侧边文件面板读取文件正文。
@@ -86,7 +86,7 @@ ChatGPT 页面 DOM
       │
       └─ 生成 Markdown + JSON
              ├─ 单条回复
-             ├─ 选择消息
+             ├─ 批量导出
              ├─ 完整会话
              └─ 后续内容
 ```
