@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <code>v0.3.17</code>
+  <code>v0.3.19</code>
   ·
   <code>Tampermonkey</code>
   ·
@@ -25,13 +25,14 @@
 
 当一条 ChatGPT 回复值得保存，或者一段对话需要进入笔记、代码审查和后续整理流程时，直接在当前会话页面导出即可。脚本保留用户与 Assistant 的角色顺序，也会记录页面中正常展开后可见的工具调用等内容。
 
-## 三种导出方式
+## 四种导出方式
 
 | 操作 | 导出范围 | 适合场景 |
 | --- | --- | --- |
 | **单条导出** | 当前一条可见的 Assistant 回复 | 保存一条答案及其页面可见的展开内容 |
 | **批量导出** | 勾选的 User / Assistant 消息 | 只保留一段对话中的重点消息 |
 | **导出完整会话** | 自动增量扫描并确认边界后的整段会话 | 保存完整聊天记录 |
+| **导出后续内容** | 当前 Assistant 消息及其之后的 User / Assistant 消息 | 从某条回复开始保存后续对话 |
 
 Markdown 始终生成；JSON 默认生成，也可以通过工具栏中的“同时导出 JSON”开关关闭：
 
@@ -65,6 +66,15 @@ Markdown 始终生成；JSON 默认生成，也可以通过工具栏中的“同
 
 浏览器后台运行页面时可能节流滚动、渲染和 DOM 更新。若页面结构、滚动容器或消息边界无法可靠确认，脚本会报告失败，而不会把部分结果伪装成完整会话。
 
+### 导出后续内容
+
+1. 在目标 Assistant 回复下方点击 **导出后续内容**。
+2. 导出期间保持 ChatGPT 页面在前台运行；工具栏会显示已发现的消息数量，并提供 **取消导出**。
+3. 脚本从当前 Assistant 回复开始，只向较新方向扫描，不包含锚点之前的消息。
+4. 设置行中的 **导出后恢复页面状态** 默认开启；关闭后，成功导出会停留在扫描结束位置，取消或失败仍会恢复页面状态。
+
+该模式只读取当前页面 DOM 中可见的内容。正文中的文件引用名称可以保留，但不会通过悬浮卡片或侧边文件面板读取文件正文。
+
 ## 工作方式
 
 ```text
@@ -77,7 +87,8 @@ ChatGPT 页面 DOM
       └─ 生成 Markdown + JSON
              ├─ 单条回复
              ├─ 选择消息
-             └─ 完整会话
+             ├─ 完整会话
+             └─ 后续内容
 ```
 
 脚本不依赖 ChatGPT 私有 React 状态，也不调用未公开 API。完整会话模式会通过正常页面滚动进行自动增量扫描，并在边界和消息身份没有充分确认时停止。
@@ -89,6 +100,7 @@ ChatGPT 页面 DOM
 - [`chatgpt-full-exporter.schema.example.json`](./chatgpt-full-exporter.schema.example.json)：单条 Assistant 回复；
 - [`chatgpt-full-exporter.selection.schema.example.json`](./chatgpt-full-exporter.selection.schema.example.json)：User / Assistant 消息选择；
 - [`chatgpt-full-exporter.conversation.schema.example.json`](./chatgpt-full-exporter.conversation.schema.example.json)：完整会话及发现状态。
+- [`chatgpt-full-exporter.from-message.schema.example.json`](./chatgpt-full-exporter.from-message.schema.example.json)：从指定 Assistant 消息开始的后续内容。
 
 完整会话 JSON 使用 `discovery_status: "complete"` 表示边界已确认；消息本身保留 `role`、`message_id`、`content_markdown` 和 `capture_status` 等字段。
 
@@ -131,6 +143,6 @@ node --check chatgpt-full-exporter.user.js
 
 ## 状态与许可证
 
-当前公开版本为 `v0.3.17`，已完成真实 Chrome 验收；后续功能通过新的版本号和 Git tag 管理。
+当前公开版本为 `v0.3.19`，已完成真实 Chrome 验收；后续功能通过新的版本号和 Git tag 管理。
 
 本项目采用 [MIT License](./LICENSE) 发布。

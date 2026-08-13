@@ -25,9 +25,16 @@ const {
   createLoadedMessagesExportDocument,
   renderLoadedMessagesMarkdown,
   downloadLoadedMessagesExport,
+  createFromMessageExportDocument,
+  renderFromMessageMarkdown,
+  downloadFromMessageExport,
+  readRestorePageAfterFollowingExportPreference,
+  writeRestorePageAfterFollowingExportPreference,
   getConversationMessageIdentity,
   createConversationCaptureState,
   captureConversationMessages,
+  createFollowingCaptureState,
+  captureFollowingMessages,
   findConversationScrollContainer,
   snapshotScrollContext,
   restoreScrollContext,
@@ -38,7 +45,10 @@ const {
   waitForConversationBottom,
   waitForDocumentVisible,
   createActiveClock,
+  waitForCondition,
+  waitForStableDom,
   locateConversationMessages,
+  discoverExpandableSections,
   collectSelectedMessages,
   createBatchSelectionState,
   selectAllLoadedMessages,
@@ -54,7 +64,82 @@ const {
   syncSelectionControls,
   injectBatchExportControls,
   injectExportButton,
+  createFollowingExportButton,
 } = require('../chatgpt-full-exporter.user.js');
+
+function findByAttribute(node, name, value) {
+  if (!node) return null;
+  if (node.attributes && node.attributes[name] === value) return node;
+  for (const child of node.children || []) {
+    const match = findByAttribute(child, name, value);
+    if (match) return match;
+  }
+  return null;
+}
+
+function makeToolbarTestDocument() {
+  const makeNode = (tagName = 'div') => ({
+    tagName: String(tagName).toUpperCase(),
+    children: [],
+    attributes: {},
+    style: { cssText: '' },
+    listeners: {},
+    hidden: false,
+    disabled: false,
+    checked: false,
+    textContent: '',
+    setAttribute(name, value) { this.attributes[name] = String(value); },
+    getAttribute(name) { return this.attributes[name] == null ? null : this.attributes[name]; },
+    appendChild(child) { child.parentElement = this; this.children.push(child); },
+    addEventListener(type, handler) { this.listeners[type] = handler; },
+    remove() { if (this.parentElement) this.parentElement.children = this.parentElement.children.filter((child) => child !== this); },
+    querySelectorAll(selector) {
+      const attributeMatch = String(selector).match(/\[([^=]+)="([^"]+)"\]/);
+      const tagName = String(selector).split('[')[0].trim().toUpperCase();
+      const nodes = [];
+      const visit = (current) => {
+        if (!current) return;
+        const tagMatches = !tagName || current.tagName === tagName;
+        const attributeMatches = !attributeMatch || (
+          current.attributes[attributeMatch[1]] === attributeMatch[2]
+        );
+        if (tagMatches && attributeMatches) nodes.push(current);
+        (current.children || []).forEach(visit);
+      };
+      visit(this);
+      return nodes;
+    },
+  });
+  const documentObject = {
+    body: makeNode('body'),
+    createElement(tagName) {
+      const node = makeNode(tagName);
+      node.ownerDocument = documentObject;
+      return node;
+    },
+    querySelectorAll(selector) { return this.body.querySelectorAll(selector); },
+  };
+  return documentObject;
+}
+
+function makeAssistantTurnTestNode() {
+  const documentObject = makeToolbarTestDocument();
+  const turn = documentObject.createElement('section');
+  turn.setAttribute('data-turn', 'assistant');
+  turn.setAttribute('data-turn-id', 'assistant-turn-1');
+  return turn;
+}
+
+function queryChildrenByAttribute(node, name) {
+  const matches = [];
+  const visit = (current) => {
+    if (!current) return;
+    if (current.attributes && current.attributes[name] === '1') matches.push(current);
+    (current.children || []).forEach(visit);
+  };
+  visit(node);
+  return matches;
+}
 
 test('creates a complete conversation document with stable roles and indexes', () => {
   const document = createConversationExportDocument({
@@ -142,6 +227,68 @@ test('renders loaded-message Markdown with explicit role labels', () => {
   assert.ok(markdown.indexOf('> role: `user`') < markdown.indexOf('> role: `assistant`'));
 });
 
+test('creates a from-message document from the anchor and newer messages only', () => {
+  const document = createFromMessageExportDocument({
+    url: 'https://chatgpt.com/c/example',
+    title: '后续内容',
+    anchorMessageId: 'a-2',
+    discoveryStatus: 'complete',
+    messages: [
+      { messageId: 'a-2', role: 'assistant', text: '锚点', contentMarkdown: '锚点', sections: [] },
+      { messageId: 'u-3', role: 'user', text: '后续用户消息', contentMarkdown: '后续用户消息' },
+    ],
+  });
+  assert.equal(document.schema_version, '0.3');
+  assert.equal(document.export.mode, 'from_message');
+  assert.equal(document.export.selection_scope, 'anchor_and_newer_messages');
+  assert.equal(document.export.anchor_message_id, 'a-2');
+  assert.equal(document.export.discovery_status, 'complete');
+  assert.deepEqual(document.messages.map((message) => message.message_id), ['a-2', 'u-3']);
+});
+
+test('renders and downloads the from-message mode with the existing role format', async () => {
+  const previousDocument = globalThis.document;
+  const previousDownload = globalThis.GM_download;
+  globalThis.document = {};
+  globalThis.GM_download = (options) => options.onload();
+  const data = createFromMessageExportDocument({
+    exportedAt: '2026-08-14T00:00:00.000Z',
+    anchorMessageId: 'a-1',
+    discoveryStatus: 'complete',
+    messages: [{ messageId: 'a-1', role: 'assistant', text: '内容', contentMarkdown: '内容', sections: [] }],
+  });
+  const markdown = renderFromMessageMarkdown(data);
+  assert.match(markdown, /mode: from_message/);
+  assert.match(markdown, /### 1 · 🤖 GPT 消息/);
+  try {
+    const files = await downloadFromMessageExport(data, { document: globalThis.document, exportJson: false });
+    assert.deepEqual(files, ['2026-08-14T00-00-00-000Z-chatgpt-from-message.md']);
+  } finally {
+    if (previousDocument === undefined) delete globalThis.document;
+    else globalThis.document = previousDocument;
+    if (previousDownload === undefined) delete globalThis.GM_download;
+    else globalThis.GM_download = previousDownload;
+  }
+});
+
+test('restores the following-export setting by boolean Tampermonkey preference', () => {
+  const previousGetValue = globalThis.GM_getValue;
+  const previousSetValue = globalThis.GM_setValue;
+  let stored;
+  globalThis.GM_getValue = (_key, fallback) => stored === undefined ? fallback : stored;
+  globalThis.GM_setValue = (_key, value) => { stored = value; };
+  try {
+    assert.equal(readRestorePageAfterFollowingExportPreference(), true);
+    writeRestorePageAfterFollowingExportPreference(false);
+    assert.equal(readRestorePageAfterFollowingExportPreference(), false);
+  } finally {
+    if (previousGetValue === undefined) delete globalThis.GM_getValue;
+    else globalThis.GM_getValue = previousGetValue;
+    if (previousSetValue === undefined) delete globalThis.GM_setValue;
+    else globalThis.GM_setValue = previousSetValue;
+  }
+});
+
 test('uses the single-export wording for an Assistant reply button', () => {
   const makeNode = () => ({
     ownerDocument: null,
@@ -201,10 +348,12 @@ test('injects the automatic conversation export action alongside batch selection
     querySelectorAll() { return []; },
   };
   const toolbar = injectBatchExportControls(documentObject);
-  const labels = toolbar.children.map((child) => child.textContent).filter(Boolean);
+  const labels = toolbar.children.flatMap((row) => row.children || []).map((child) => child.textContent).filter(Boolean);
   assert.ok(labels.includes('导出完整会话'));
   assert.equal(labels.includes('全选'), false);
-  assert.ok(toolbar.children.some((child) => child.attributes['data-full-exporter-conversation-export'] === '1'));
+  assert.ok(toolbar.children.some((row) => (row.children || []).some((child) => (
+    child.attributes['data-full-exporter-conversation-export'] === '1'
+  ))));
 });
 
 test('persists the JSON export checkbox and defaults to enabled', () => {
@@ -306,13 +455,7 @@ test('falls back to enabled JSON export when persistence APIs fail', () => {
   console.warn = () => {};
   try {
     const toolbar = injectBatchExportControls(documentObject);
-    const checkbox = toolbar.children.reduce((found, child) => found || (
-      child.attributes && child.attributes['data-full-exporter-export-json'] === '1'
-        ? child
-        : (child.children || []).find((nested) => (
-          nested.attributes && nested.attributes['data-full-exporter-export-json'] === '1'
-        ))
-    ), null);
+    const checkbox = findByAttribute(toolbar, 'data-full-exporter-export-json', '1');
     assert.ok(checkbox);
     assert.equal(checkbox.checked, true);
   } finally {
@@ -322,6 +465,223 @@ test('falls back to enabled JSON export when persistence APIs fail', () => {
     else globalThis.GM_setValue = previousSetValue;
     console.warn = previousConsoleWarn;
   }
+});
+
+test('places JSON and page-restoration toggles in a separate toolbar settings row', () => {
+  const documentObject = makeToolbarTestDocument();
+  const toolbar = injectBatchExportControls(documentObject);
+  const settingsRow = findByAttribute(toolbar, 'data-full-exporter-settings-row', '1');
+  const actionsRow = findByAttribute(toolbar, 'data-full-exporter-actions-row', '1');
+  assert.ok(settingsRow);
+  assert.ok(actionsRow);
+  assert.ok(findByAttribute(settingsRow, 'data-full-exporter-export-json', '1'));
+  const restoreToggle = findByAttribute(settingsRow, 'data-full-exporter-restore-page', '1');
+  const restoreLabel = findByAttribute(settingsRow, 'data-full-exporter-restore-page-label', '1');
+  assert.ok(restoreToggle);
+  assert.ok(restoreLabel);
+  assert.equal(restoreLabel.children[1].textContent, '导出后恢复页面状态');
+  assert.equal(restoreToggle.attributes['aria-label'], '导出后恢复页面状态（仅对导出后续内容生效）');
+  assert.equal(findByAttribute(actionsRow, 'data-full-exporter-batch-button', '1') != null, true);
+  assert.equal(toolbar.style.position || '', '');
+  assert.equal(String(toolbar.style.cssText).includes('position:fixed'), true);
+});
+
+test('page-restoration toggle is persisted and disabled while a following export runs', () => {
+  const previousGetValue = globalThis.GM_getValue;
+  const previousSetValue = globalThis.GM_setValue;
+  let stored;
+  globalThis.GM_getValue = (_key, fallback) => stored === undefined ? fallback : stored;
+  globalThis.GM_setValue = (_key, value) => { stored = value; };
+  const documentObject = makeToolbarTestDocument();
+  try {
+    const toolbar = injectBatchExportControls(documentObject);
+    const toggle = findByAttribute(toolbar, 'data-full-exporter-restore-page', '1');
+    toggle.checked = false;
+    toggle.listeners.change({ target: toggle });
+    assert.equal(readRestorePageAfterFollowingExportPreference(), false);
+    const state = createBatchSelectionState(documentObject);
+    state.toolbar = {
+      batchButton: { hidden: false, disabled: false },
+      conversationButton: { hidden: false, disabled: false, textContent: '' },
+      exportButton: { hidden: false, disabled: false, textContent: '' },
+      cancelButton: { hidden: true, disabled: false, textContent: '' },
+      exportJsonToggle: findByAttribute(toolbar, 'data-full-exporter-export-json', '1'),
+      restorePageToggle: toggle,
+      count: { hidden: false, textContent: '' },
+      foregroundHint: { hidden: true, textContent: '' },
+      status: { textContent: '' },
+    };
+    state.followingExporting = true;
+    updateBatchToolbar(state);
+    assert.equal(toggle.disabled, true);
+  } finally {
+    if (previousGetValue === undefined) delete globalThis.GM_getValue;
+    else globalThis.GM_getValue = previousGetValue;
+    if (previousSetValue === undefined) delete globalThis.GM_setValue;
+    else globalThis.GM_setValue = previousSetValue;
+  }
+});
+
+test('captures the anchor Assistant and only descriptors after it', async () => {
+  const anchor = { element: {}, role: 'assistant', conversationKey: 'assistant:message:a-2', messageId: 'a-2' };
+  const older = { element: {}, role: 'user', conversationKey: 'user:message:u-1', messageId: 'u-1' };
+  const newer = { element: {}, role: 'user', conversationKey: 'user:message:u-3', messageId: 'u-3' };
+  const state = createFollowingCaptureState({}, anchor);
+  const result = await captureFollowingMessages({}, state, {
+    descriptors: [older, anchor, newer],
+    extractAssistant: async () => ({ role: 'assistant', text: '锚点', content_markdown: '锚点', sections: [] }),
+    extractUser: async (descriptor) => ({ role: 'user', text: descriptor.messageId, content_markdown: descriptor.messageId }),
+  });
+  assert.equal(result.addedCount, 2);
+  assert.deepEqual(Array.from(state.messages.values()).map((message) => message.message_id), ['a-2', 'u-3']);
+});
+
+test('keeps older messages out of later following-capture passes while the anchor remains visible', async () => {
+  const anchor = { element: {}, role: 'assistant', conversationKey: 'assistant:message:a-2', messageId: 'a-2' };
+  const older = { element: {}, role: 'user', conversationKey: 'user:message:u-1', messageId: 'u-1' };
+  const newer = { element: {}, role: 'user', conversationKey: 'user:message:u-3', messageId: 'u-3' };
+  const latest = { element: {}, role: 'assistant', conversationKey: 'assistant:message:a-4', messageId: 'a-4' };
+  const state = createFollowingCaptureState({}, anchor);
+  const extract = async (descriptor) => ({
+    role: descriptor.role,
+    text: descriptor.messageId,
+    content_markdown: descriptor.messageId,
+    sections: [],
+  });
+
+  await captureFollowingMessages({}, state, {
+    descriptors: [older, anchor, newer],
+    extractAssistant: extract,
+    extractUser: extract,
+  });
+  await captureFollowingMessages({}, state, {
+    descriptors: [older, anchor, newer, latest],
+    extractAssistant: extract,
+    extractUser: extract,
+  });
+
+  assert.deepEqual(
+    Array.from(state.messages.values()).map((message) => message.message_id),
+    ['a-2', 'u-3', 'a-4'],
+  );
+});
+
+test('keeps older messages out after the anchor leaves the DOM window', async () => {
+  const anchor = {
+    element: {},
+    role: 'assistant',
+    conversationKey: 'assistant:message:a-2',
+    messageId: 'a-2',
+    orderHint: 2,
+  };
+  const older = {
+    element: {},
+    role: 'user',
+    conversationKey: 'user:message:u-1',
+    messageId: 'u-1',
+    orderHint: 1,
+  };
+  const newer = {
+    element: {},
+    role: 'user',
+    conversationKey: 'user:message:u-3',
+    messageId: 'u-3',
+    orderHint: 3,
+  };
+  const latest = {
+    element: {},
+    role: 'assistant',
+    conversationKey: 'assistant:message:a-4',
+    messageId: 'a-4',
+    orderHint: 4,
+  };
+  const state = createFollowingCaptureState({}, anchor);
+  const extract = async (descriptor) => ({
+    role: descriptor.role,
+    text: descriptor.messageId,
+    content_markdown: descriptor.messageId,
+    sections: [],
+  });
+
+  await captureFollowingMessages({}, state, {
+    descriptors: [older, anchor, newer],
+    extractAssistant: extract,
+    extractUser: extract,
+  });
+  await captureFollowingMessages({}, state, {
+    descriptors: [older, latest],
+    extractAssistant: extract,
+    extractUser: extract,
+  });
+
+  assert.deepEqual(
+    Array.from(state.messages.values()).map((message) => message.message_id),
+    ['a-2', 'u-3', 'a-4'],
+  );
+});
+
+test('fails safely when an unanchored later window has no order hint or overlap', async () => {
+  const anchor = { element: {}, role: 'assistant', conversationKey: 'assistant:message:a-2', messageId: 'a-2' };
+  const knownNewer = { element: {}, role: 'user', conversationKey: 'user:message:u-3', messageId: 'u-3' };
+  const older = { element: {}, role: 'user', conversationKey: 'user:message:u-1', messageId: 'u-1' };
+  const unknownLater = { element: {}, role: 'assistant', conversationKey: 'assistant:message:a-4', messageId: 'a-4' };
+  const state = createFollowingCaptureState({}, anchor);
+  const extract = async (descriptor) => ({
+    role: descriptor.role,
+    text: descriptor.messageId,
+    content_markdown: descriptor.messageId,
+    sections: [],
+  });
+
+  await captureFollowingMessages({}, state, {
+    descriptors: [anchor, knownNewer],
+    extractAssistant: extract,
+    extractUser: extract,
+  });
+
+  await assert.rejects(
+    captureFollowingMessages({}, state, {
+      descriptors: [older, unknownLater],
+      extractAssistant: extract,
+      extractUser: extract,
+    }),
+    (error) => error && error.code === 'FROM_MESSAGE_BOUNDARY_UNCONFIRMED',
+  );
+});
+
+test('does not treat a file reference popover trigger as expandable content', () => {
+  const fileReference = {
+    hidden: false,
+    innerText: 'Project_010_新会话交接文档',
+    getAttribute(name) {
+      if (name === 'aria-expanded') return 'false';
+      if (name === 'aria-haspopup') return 'dialog';
+      if (name === 'aria-controls') return 'file-panel';
+      if (name === 'role') return 'button';
+      return null;
+    },
+  };
+  const turn = {
+    querySelectorAll(selector) {
+      if (selector === 'details' || selector === 'button') return [];
+      if (selector === '[aria-expanded]') return [fileReference];
+      return [];
+    },
+  };
+
+  assert.deepEqual(discoverExpandableSections(turn), []);
+});
+
+test('injects single and following export buttons exactly once per Assistant turn', () => {
+  const turn = makeAssistantTurnTestNode();
+  injectExportButton(turn);
+  injectExportButton(turn);
+  const buttons = queryChildrenByAttribute(turn, 'data-full-exporter-button');
+  assert.equal(buttons.length, 1);
+  assert.equal(buttons[0].textContent, '单条导出');
+  const following = queryChildrenByAttribute(turn, 'data-full-exporter-following-button');
+  assert.equal(following.length, 1);
+  assert.equal(following[0].textContent, '导出后续内容');
 });
 
 test('replaces a stale conversation toolbar that lacks the current cancel control', () => {
@@ -358,8 +718,10 @@ test('replaces a stale conversation toolbar that lacks the current cancel contro
   };
   const toolbar = injectBatchExportControls(documentObject);
   assert.equal(oldToolbar.removed, true);
-  assert.equal(toolbar.attributes['data-full-exporter-toolbar-version'], '0.3.17');
-  assert.ok(toolbar.children.some((child) => child.attributes['data-full-exporter-selection-cancel'] === '1'));
+  assert.equal(toolbar.attributes['data-full-exporter-toolbar-version'], '0.3.19');
+  assert.ok(toolbar.children.some((row) => (row.children || []).some((child) => (
+    child.attributes['data-full-exporter-selection-cancel'] === '1'
+  ))));
 });
 
 test('uses message id first and turn id as the stable conversation fallback', () => {
@@ -2035,6 +2397,61 @@ test('exports full-select state as a loaded-message document', async () => {
   assert.equal(exported.export.selection_scope, 'currently_loaded_messages');
   assert.equal(exported.messages[0].message_id, 'u-1');
   assert.equal(downloaded, exported);
+});
+
+test('cancellation interrupts pending DOM condition and stability waits', async () => {
+  let cancelled = false;
+  const started = Date.now();
+  const conditionPending = waitForCondition(
+    () => false,
+    { maxWait: 200, pollInterval: 5, isCancelled: () => cancelled },
+  );
+  const stabilityPending = waitForStableDom(
+    null,
+    { stableWindow: 200, maxWait: 200, isCancelled: () => cancelled },
+  );
+  setTimeout(() => { cancelled = true; }, 10);
+  await assert.rejects(conditionPending, (error) => error && error.code === 'CONVERSATION_CANCELLED');
+  await assert.rejects(stabilityPending, (error) => error && error.code === 'CONVERSATION_CANCELLED');
+  assert.ok(Date.now() - started < 150);
+});
+
+test('capture waits honor a per-message deadline before the default wait budget', async () => {
+  const started = Date.now();
+  const result = await waitForCondition(
+    () => false,
+    { maxWait: 300, pollInterval: 5, captureDeadline: Date.now() + 25 },
+  );
+  assert.equal(result, null);
+  assert.ok(Date.now() - started < 150);
+});
+
+test('conversation capture propagates cancellation from an Assistant extractor', async () => {
+  const state = createConversationCaptureState({});
+  const descriptor = {
+    element: {},
+    role: 'assistant',
+    conversationKey: 'assistant-cancelled',
+    messageId: 'assistant-cancelled',
+    identityStable: true,
+  };
+  let cancelled = false;
+  const pending = captureConversationMessages({}, state, {
+    descriptors: [descriptor],
+    extractAssistant: async (_descriptor, options) => {
+      setTimeout(() => { cancelled = true; }, 10);
+      await waitForCondition(
+        () => false,
+        {
+          maxWait: 200,
+          pollInterval: 5,
+          isCancelled: () => cancelled || Boolean(options && options.isCancelled && options.isCancelled()),
+        },
+      );
+    },
+  });
+  await assert.rejects(pending, (error) => error && error.code === 'CONVERSATION_CANCELLED');
+  assert.equal(state.messages.size, 0);
 });
 
 test('falls back to native anchor download when GM_download reports an error', async () => {

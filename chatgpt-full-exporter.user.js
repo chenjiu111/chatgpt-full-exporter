@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         ChatGPT Full Exporter v0.3
 // @namespace    local.chatgpt-full-exporter
-// @version      0.3.17
-// @description  Export one Assistant reply, selected User and Assistant messages, or the complete visible conversation as Markdown and JSON.
+// @version      0.3.19
+// @description  Export one Assistant reply, selected messages, following content, or a complete conversation as Markdown and JSON.
 // @match        https://chatgpt.com/*
 // @grant        GM_download
 // @grant        GM_getValue
@@ -34,6 +34,7 @@
     maxWait: 4000,
     pollInterval: 50,
   };
+  const DEFAULT_MESSAGE_CAPTURE_MAX_WAIT = 15000;
 
   const DEFAULT_CONVERSATION_SCAN_OPTIONS = {
     maxPasses: 1000,
@@ -44,9 +45,12 @@
     stallPasses: 3,
   };
 
-  const TOOLBAR_VERSION = '0.3.17';
+  const TOOLBAR_VERSION = '0.3.19';
   const EXPORT_JSON_SETTING_KEY = 'chatgpt-full-exporter.export-json';
   const DEFAULT_EXPORT_JSON = true;
+  const RESTORE_PAGE_AFTER_FOLLOWING_EXPORT_SETTING_KEY =
+    'chatgpt-full-exporter.restore-page-after-following-export';
+  const DEFAULT_RESTORE_PAGE_AFTER_FOLLOWING_EXPORT = true;
 
   const batchStates = new WeakMap();
 
@@ -79,6 +83,45 @@
     } catch (error) {
       if (root.console && typeof root.console.warn === 'function') {
         root.console.warn('ChatGPT Full Exporter could not save the JSON export setting.', error);
+      }
+    }
+  }
+
+  function readRestorePageAfterFollowingExportPreference() {
+    const getter = root && root.GM_getValue;
+    if (typeof getter !== 'function') return DEFAULT_RESTORE_PAGE_AFTER_FOLLOWING_EXPORT;
+    try {
+      const value = getter(
+        RESTORE_PAGE_AFTER_FOLLOWING_EXPORT_SETTING_KEY,
+        DEFAULT_RESTORE_PAGE_AFTER_FOLLOWING_EXPORT,
+      );
+      return typeof value === 'boolean' ? value : DEFAULT_RESTORE_PAGE_AFTER_FOLLOWING_EXPORT;
+    } catch (error) {
+      if (root.console && typeof root.console.warn === 'function') {
+        root.console.warn('ChatGPT Full Exporter could not read the page restoration setting.', error);
+      }
+      return DEFAULT_RESTORE_PAGE_AFTER_FOLLOWING_EXPORT;
+    }
+  }
+
+  function writeRestorePageAfterFollowingExportPreference(value) {
+    const setter = root && root.GM_setValue;
+    if (typeof setter !== 'function') return;
+    try {
+      const result = setter(
+        RESTORE_PAGE_AFTER_FOLLOWING_EXPORT_SETTING_KEY,
+        value === true,
+      );
+      if (result && typeof result.catch === 'function') {
+        result.catch((error) => {
+          if (root.console && typeof root.console.warn === 'function') {
+            root.console.warn('ChatGPT Full Exporter could not save the page restoration setting.', error);
+          }
+        });
+      }
+    } catch (error) {
+      if (root.console && typeof root.console.warn === 'function') {
+        root.console.warn('ChatGPT Full Exporter could not save the page restoration setting.', error);
       }
     }
   }
@@ -459,6 +502,36 @@
     };
   }
 
+  function createFromMessageExportDocument(options) {
+    const source = options || {};
+    const messages = Array.isArray(source.messages)
+      ? source.messages.map(normalizeConversationMessage).map((message, index) => ({ ...message, index }))
+      : [];
+    const captureErrorCount = messages.filter((message) => message.capture_status !== 'captured').length;
+    return {
+      schema_version: '0.3',
+      source: 'chatgpt-web',
+      exported_at: source.exportedAt || new Date().toISOString(),
+      conversation: {
+        url: String(source.url || ''),
+        title: cleanText(source.title || ''),
+      },
+      export: {
+        mode: 'from_message',
+        discovery_status: source.discoveryStatus === 'complete' ? 'complete' : 'incomplete',
+        selection_scope: 'anchor_and_newer_messages',
+        anchor_message_id: cleanText(source.anchorMessageId || ''),
+        message_count: messages.length,
+        capture_error_count: captureErrorCount,
+      },
+      messages,
+    };
+  }
+
+  function renderFromMessageMarkdown(document) {
+    return renderConversationMarkdown(document);
+  }
+
   function renderConversationMarkdown(document) {
     const data = document || {};
     const messages = Array.isArray(data.messages) ? data.messages : [];
@@ -721,6 +794,17 @@
     return false;
   }
 
+  function isFileReferenceControl(element) {
+    if (!element || isToolTrigger(element)) return false;
+    const popup = getAttribute(element, 'aria-haspopup');
+    const testId = getAttribute(element, 'data-testid') || '';
+    const label = getAccessibleName(element);
+    if (popup && /^(?:dialog|menu|listbox|tree|grid|true)$/i.test(String(popup))) return true;
+    if (/(?:file|attachment|citation|reference|source)/i.test(testId)) return true;
+    return /\.(?:md|txt|pdf|docx?|xlsx?|csv|json|png|jpe?g|gif|webp)$/i.test(label) &&
+      getAttribute(element, 'aria-expanded') != null;
+  }
+
   function looksLikeVisibleToolContent(containerText, triggerText) {
     const container = cleanText(containerText);
     const trigger = cleanText(triggerText);
@@ -807,6 +891,7 @@
 
     queryAll(turnElement, '[aria-expanded]').forEach((element) => {
       if (isNestedToolIcon(element)) return;
+      if (isFileReferenceControl(element)) return;
       add(element, 'aria', getAccessibleName(element));
     });
 
@@ -819,11 +904,55 @@
     return sortExpandableSections(descriptors);
   }
 
+  function createCancellationError() {
+    return new ExporterError('CONVERSATION_CANCELLED', 'Conversation export cancelled.');
+  }
+
+  function isCaptureCancelled(options) {
+    return Boolean(options && typeof options.isCancelled === 'function' && options.isCancelled());
+  }
+
+  function getCaptureRemaining(options, fallback) {
+    const deadline = Number(options && options.captureDeadline);
+    if (!Number.isFinite(deadline)) return fallback;
+    return Math.max(0, Math.min(fallback, deadline - Date.now()));
+  }
+
+  function getMessageCaptureDeadline(options) {
+    const configured = Number(options && options.captureMaxWait);
+    const budget = Number.isFinite(configured) && configured > 0
+      ? configured
+      : DEFAULT_MESSAGE_CAPTURE_MAX_WAIT;
+    const supplied = Number(options && options.captureDeadline);
+    return Number.isFinite(supplied) ? supplied : Date.now() + budget;
+  }
+
+  function throwIfCaptureCancelled(options) {
+    if (isCaptureCancelled(options)) throw createCancellationError();
+  }
+
   function waitForCondition(predicate, options) {
     const settings = { ...DEFAULT_WAIT_OPTIONS, ...(options || {}) };
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
       const started = Date.now();
+      let settled = false;
+      let timer = null;
+      const cleanup = () => {
+        if (timer) clearTimeout(timer);
+      };
+      const finish = (error, value) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (error) reject(error);
+        else resolve(value);
+      };
       const check = () => {
+        if (settled) return;
+        if (isCaptureCancelled(settings)) {
+          finish(createCancellationError());
+          return;
+        }
         let result = null;
         try {
           result = predicate();
@@ -831,14 +960,16 @@
           result = null;
         }
         if (result) {
-          resolve(result);
+          finish(null, result);
           return;
         }
-        if (Date.now() - started >= settings.maxWait) {
-          resolve(null);
+        const elapsed = Date.now() - started;
+        const remaining = getCaptureRemaining(settings, settings.maxWait - elapsed);
+        if (remaining <= 0) {
+          finish(null, null);
           return;
         }
-        setTimeout(check, settings.pollInterval);
+        timer = setTimeout(check, Math.min(settings.pollInterval, remaining));
       };
       check();
     });
@@ -847,31 +978,57 @@
   function waitForStableDom(target, options) {
     const settings = { ...DEFAULT_WAIT_OPTIONS, ...(options || {}) };
     if (!target || typeof MutationObserver !== 'function') {
-      return new Promise((resolve) => setTimeout(resolve, settings.stableWindow));
+      const started = Date.now();
+      return waitForCondition(
+        () => Date.now() - started >= settings.stableWindow,
+        settings,
+      );
     }
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
       let finished = false;
       let stableTimer = null;
+      let cancelTimer = null;
+      let maxTimer = null;
+      const cleanup = () => {
+        if (stableTimer) clearTimeout(stableTimer);
+        if (cancelTimer) clearTimeout(cancelTimer);
+        if (maxTimer) clearTimeout(maxTimer);
+        observer.disconnect();
+      };
       const observer = new MutationObserver(() => {
         if (stableTimer) clearTimeout(stableTimer);
-        stableTimer = setTimeout(finish, settings.stableWindow);
+        const remaining = getCaptureRemaining(settings, settings.stableWindow);
+        stableTimer = setTimeout(finish, Math.min(settings.stableWindow, remaining));
       });
-      const finish = () => {
+      const finish = (error) => {
         if (finished) return;
         finished = true;
-        if (stableTimer) clearTimeout(stableTimer);
-        observer.disconnect();
-        clearTimeout(maxTimer);
-        resolve();
+        cleanup();
+        if (error) reject(error);
+        else resolve();
       };
-      const maxTimer = setTimeout(finish, settings.maxWait);
+      const checkCancellation = () => {
+        if (finished) return;
+        if (isCaptureCancelled(settings)) {
+          finish(createCancellationError());
+          return;
+        }
+        const remaining = getCaptureRemaining(settings, settings.maxWait);
+        if (remaining <= 0) return;
+        cancelTimer = setTimeout(checkCancellation, Math.min(settings.pollInterval, remaining));
+      };
+      maxTimer = setTimeout(finish, getCaptureRemaining(settings, settings.maxWait));
       observer.observe(target, {
         subtree: true,
         childList: true,
         attributes: true,
         characterData: true,
       });
-      stableTimer = setTimeout(finish, settings.stableWindow);
+      stableTimer = setTimeout(
+        finish,
+        Math.min(settings.stableWindow, getCaptureRemaining(settings, settings.stableWindow)),
+      );
+      checkCancellation();
     });
   }
 
@@ -1064,6 +1221,7 @@
 
   async function setNestedExpandableState(descriptor, expanded, container, options) {
     const settings = { ...DEFAULT_WAIT_OPTIONS, ...(options || {}) };
+    throwIfCaptureCancelled(settings);
     if (readNestedExpandableState(descriptor) === expanded) return true;
     const element = descriptor && descriptor.element;
     const clickTarget = descriptor.kind === 'details'
@@ -1089,20 +1247,28 @@
   }
 
   async function expandNestedContent(container, options) {
+    const settings = { ...DEFAULT_WAIT_OPTIONS, ...(options || {}) };
     const changed = [];
     const seen = new Set();
     const maxPasses = 100;
     for (let pass = 0; pass < maxPasses; pass += 1) {
+      throwIfCaptureCancelled(settings);
+      if (getCaptureRemaining(settings, Number.POSITIVE_INFINITY) <= 0) {
+        throw new ExporterError('EXPAND_TIMEOUT', 'Nested tool content exceeded the capture time budget.');
+      }
       const descriptors = discoverNestedExpandableControls(container);
       let discoveredNewControl = false;
       for (const descriptor of descriptors) {
+        throwIfCaptureCancelled(settings);
+        if (getCaptureRemaining(settings, Number.POSITIVE_INFINITY) <= 0) {
+          throw new ExporterError('EXPAND_TIMEOUT', 'Nested tool content exceeded the capture time budget.');
+        }
         if (seen.has(descriptor.element)) continue;
         seen.add(descriptor.element);
         discoveredNewControl = true;
         if (descriptor.originalExpanded) continue;
-        if (await setNestedExpandableState(descriptor, true, container, options)) {
-          changed.push(descriptor);
-        }
+        changed.push(descriptor);
+        await setNestedExpandableState(descriptor, true, container, settings);
       }
       if (!discoveredNewControl) break;
     }
@@ -1111,8 +1277,11 @@
 
   async function restoreNestedContent(changed, options) {
     const descriptors = Array.isArray(changed) ? [...changed].reverse() : [];
+    const cleanupOptions = options
+      ? { ...options, isCancelled: null, captureDeadline: null }
+      : options;
     for (const descriptor of descriptors) {
-      await setNestedExpandableState(descriptor, false, descriptor.element, options);
+      await setNestedExpandableState(descriptor, false, descriptor.element, cleanupOptions);
     }
   }
 
@@ -1135,6 +1304,7 @@
     let panel = null;
     let contentRoot = null;
     let nestedState = [];
+    let cancellationError = null;
     try {
       if (descriptor.kind === 'tool_call') {
         if (originalExpanded && inlineAtStart) {
@@ -1171,17 +1341,22 @@
         contentText = readControlledContent(descriptor.element);
       }
     } catch (error) {
-      captureStatus = error && error.code === 'EXPAND_TIMEOUT' ? 'timeout' : 'error';
+      if (error && error.code === 'CONVERSATION_CANCELLED') {
+        cancellationError = error;
+      } else {
+        captureStatus = error && error.code === 'EXPAND_TIMEOUT' ? 'timeout' : 'error';
+      }
       contentText = '';
     } finally {
+      const cleanupSettings = { ...settings, isCancelled: null, captureDeadline: null };
       try {
         if (contentRoot && nestedState.length > 0) {
-          await restoreNestedContent(nestedState, settings);
+          await restoreNestedContent(nestedState, cleanupSettings);
         }
       } finally {
         if (panel && !originalExpanded) {
           closeToolPanel(panel);
-          await waitForCondition(() => !findToolPanel(doc), settings);
+          await waitForCondition(() => !findToolPanel(doc), cleanupSettings);
         } else if (!originalExpanded) {
           const currentInline = descriptor.kind === 'tool_call'
             ? findInlineToolContainer(descriptor.element)
@@ -1192,16 +1367,18 @@
           if (currentExpanded !== originalExpanded) {
             clickElement(descriptor.element);
             if (descriptor.kind === 'tool_call') {
-              await waitForCondition(() => !findInlineToolContainer(descriptor.element), settings);
+              await waitForCondition(() => !findInlineToolContainer(descriptor.element), cleanupSettings);
             }
             await waitForStableDom(
               descriptor.element.closest ? descriptor.element.closest('[data-turn]') : descriptor.element,
-              settings,
+              cleanupSettings,
             );
           }
         }
       }
     }
+
+    if (cancellationError) throw cancellationError;
 
     return normalizeExpandableSection({
       label: descriptor.label,
@@ -1290,9 +1467,14 @@
     const message = findAssistantMessageNode(turnElement);
     const content = extractRenderedContent(message);
     const descriptors = discoverExpandableSections(turnElement);
+    const captureSettings = {
+      ...(options || {}),
+      captureDeadline: getMessageCaptureDeadline(options),
+    };
     const capturedSections = [];
     for (const descriptor of descriptors) {
-      capturedSections.push(await captureExpandableSection(descriptor, options));
+      throwIfCaptureCancelled(captureSettings);
+      capturedSections.push(await captureExpandableSection(descriptor, captureSettings));
     }
     const sections = dedupeCapturedSections(capturedSections);
     return createExportDocument({
@@ -1427,6 +1609,7 @@
           role: descriptor.role,
         }));
       } catch (error) {
+        if (error && error.code === 'CONVERSATION_CANCELLED') throw error;
         captureState.messages.set(identity.key, makeConversationCaptureError(descriptor, error));
       }
       addedCount += 1;
@@ -1835,6 +2018,152 @@
     }
   }
 
+  function createFollowingCaptureState(documentObject, anchorDescriptor) {
+    const state = createConversationCaptureState(documentObject);
+    const identity = anchorDescriptor && anchorDescriptor.conversationKey
+      ? {
+        key: anchorDescriptor.conversationKey,
+        messageId: anchorDescriptor.messageId || '',
+        stable: anchorDescriptor.identityStable !== false,
+      }
+      : getConversationMessageIdentity(anchorDescriptor);
+    state.anchorKey = identity.key;
+    state.anchorMessageId = identity.messageId;
+    state.followingInitialized = false;
+    const anchorOrderHint = Number(anchorDescriptor && anchorDescriptor.orderHint);
+    state.followingAnchorOrderHint = Number.isFinite(anchorOrderHint) ? anchorOrderHint : null;
+    return state;
+  }
+
+  async function captureFollowingMessages(rootElement, state, options) {
+    const captureState = state || createFollowingCaptureState(
+      resolveDocument(rootElement) || (root && root.document),
+      null,
+    );
+    const settings = options || {};
+    const descriptors = Array.isArray(settings.descriptors)
+      ? settings.descriptors
+      : locateConversationMessages(rootElement || captureState.document);
+    const anchorIndex = descriptors.findIndex((descriptor) => descriptor.conversationKey === captureState.anchorKey);
+    let candidates;
+    if (!captureState.followingInitialized) {
+      if (anchorIndex < 0) {
+        throw new ExporterError(
+          'FROM_MESSAGE_ANCHOR_UNCONFIRMED',
+          'The anchor Assistant message is no longer identifiable.',
+        );
+      }
+      candidates = descriptors.slice(anchorIndex);
+      captureState.followingInitialized = true;
+    } else if (anchorIndex >= 0) {
+      candidates = descriptors.slice(anchorIndex);
+    } else {
+      const minimumOrderHint = captureState.followingAnchorOrderHint == null
+        ? Number.NaN
+        : Number(captureState.followingAnchorOrderHint);
+      if (Number.isFinite(minimumOrderHint)) {
+        candidates = descriptors.filter((descriptor) => {
+          const orderHint = Number(descriptor && descriptor.orderHint);
+          return Number.isFinite(orderHint) && orderHint >= minimumOrderHint;
+        });
+      } else {
+        const knownKeys = new Set(captureState.messages.keys());
+        let lastKnownIndex = -1;
+        descriptors.forEach((descriptor, index) => {
+          if (knownKeys.has(descriptor && descriptor.conversationKey)) lastKnownIndex = index;
+        });
+        if (lastKnownIndex < 0) {
+          throw new ExporterError(
+            'FROM_MESSAGE_BOUNDARY_UNCONFIRMED',
+            'The newer message boundary is no longer identifiable.',
+          );
+        }
+        candidates = descriptors.slice(lastKnownIndex + 1);
+      }
+    }
+    return captureConversationMessages(rootElement, captureState, { ...settings, descriptors: candidates });
+  }
+
+  async function discoverFollowingConversation(rootElement, options) {
+    const settings = options || {};
+    const documentObject = resolveDocument(rootElement) || resolveDocument(settings.document) || (root && root.document);
+    const anchorDescriptor = settings.anchorDescriptor;
+    const identity = anchorDescriptor && anchorDescriptor.conversationKey
+      ? {
+        key: anchorDescriptor.conversationKey,
+        messageId: anchorDescriptor.messageId || '',
+        stable: anchorDescriptor.identityStable !== false,
+      }
+      : getConversationMessageIdentity(anchorDescriptor);
+    if (
+      !anchorDescriptor ||
+      anchorDescriptor.role !== 'assistant' ||
+      !identity.key ||
+      !identity.stable
+    ) {
+      throw new ExporterError(
+        'FROM_MESSAGE_ANCHOR_UNCONFIRMED',
+        'The selected Assistant message does not have a stable identity.',
+      );
+    }
+    const captureState = settings.captureState || settings.state ||
+      createFollowingCaptureState(documentObject, anchorDescriptor);
+    const snapshot = settings.snapshot || snapshotScrollContext(rootElement || documentObject, settings);
+    const capturePass = settings.capturePass || captureFollowingMessages;
+    const isCancelled = settings.isCancelled || (() => captureState.cancelled);
+    const discoverBoundary = settings.discoverBoundary || discoverConversationBoundary;
+    const visible = await waitForDocumentVisible(documentObject, isCancelled, settings.onVisibilityChange);
+    if (!visible) throw new ExporterError('CONVERSATION_CANCELLED', 'Conversation export cancelled.');
+    const initialCapture = await capturePass(rootElement, captureState, {
+      ...settings,
+      isCancelled,
+    });
+    const newer = await discoverBoundary(rootElement, 'newer', captureState, {
+      ...settings,
+      capturePass,
+      isCancelled,
+      scrollContext: settings.scrollContext || snapshot,
+    });
+    const unresolvedCount = Number(initialCapture && initialCapture.unresolvedCount || 0) +
+      Number(newer && newer.unresolvedCount || 0);
+    if (
+      !newer ||
+      !newer.boundaryConfirmed ||
+      captureState.unresolvedCount > 0 ||
+      unresolvedCount > 0 ||
+      !captureState.messages.has(identity.key)
+    ) {
+      const reasons = [
+        !newer || !newer.boundaryConfirmed ? 'newer_boundary=unconfirmed' : '',
+        captureState.unresolvedCount + unresolvedCount > 0
+          ? `unresolved=${captureState.unresolvedCount + unresolvedCount}`
+          : '',
+        !captureState.messages.has(identity.key) ? 'anchor=missing' : '',
+      ].filter(Boolean);
+      throw new ExporterError(
+        'FROM_MESSAGE_INCOMPLETE',
+        `Following messages were not fully confirmed (captured=${captureState.messages.size}; ${reasons.join(', ') || 'reason=unknown'}).`,
+      );
+    }
+    const messages = Array.from(captureState.messages.entries())
+      .sort(([leftKey], [rightKey]) =>
+        Number(captureState.messageOrder.get(leftKey) || 0) - Number(captureState.messageOrder.get(rightKey) || 0),
+      )
+      .map(([, message]) => message);
+    return createFromMessageExportDocument({
+      url: settings.url != null
+        ? settings.url
+        : documentObject && documentObject.location ? documentObject.location.href : '',
+      title: settings.title != null
+        ? settings.title
+        : documentObject ? documentObject.title : '',
+      exportedAt: settings.exportedAt,
+      discoveryStatus: 'complete',
+      anchorMessageId: identity.messageId,
+      messages,
+    });
+  }
+
   function makeSafeTimestamp(isoString) {
     return String(isoString || new Date().toISOString()).replace(/[:.]/g, '-');
   }
@@ -1946,6 +2275,19 @@
     return files;
   }
 
+  async function downloadFromMessageExport(documentData, options) {
+    const data = documentData || {};
+    const settings = options || {};
+    const base = settings.baseName || `${makeSafeTimestamp(data.exported_at)}-chatgpt-from-message`;
+    const doc = settings.document || (root && root.document);
+    const files = [];
+    files.push(await triggerBrowserDownload(renderFromMessageMarkdown(data), `${base}.md`, 'text/markdown', doc));
+    if (settings.exportJson === false) return files;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    files.push(await triggerBrowserDownload(renderJson(data), `${base}.json`, 'application/json', doc));
+    return files;
+  }
+
   function collectStateSelectedMessages(state, descriptors) {
     const selected = state && state.selected instanceof Set ? state.selected : new Set();
     const byKey = new Map();
@@ -2051,7 +2393,7 @@
     const captureState = settings.captureState || createConversationCaptureState(documentValue);
     const exportJson = getStateExportJson(state);
     batchStates.set(documentValue, state);
-    if (state.active || state.exporting || state.conversationExporting) return null;
+    if (state.active || state.exporting || state.conversationExporting || state.followingExporting) return null;
     state.options = { ...state.options, ...settings, document: documentValue };
     state.conversationExporting = true;
     state.conversationAwaitingBottom = true;
@@ -2129,6 +2471,142 @@
     }
   }
 
+  function isElementWithin(container, candidate) {
+    if (!container || !candidate) return false;
+    if (container === candidate) return true;
+    if (typeof container.contains === 'function') return container.contains(candidate);
+    let current = candidate.parentElement;
+    while (current) {
+      if (current === container) return true;
+      current = current.parentElement;
+    }
+    return false;
+  }
+
+  function resolveFollowingAnchorDescriptor(documentObject, turnElement, options) {
+    const settings = options || {};
+    if (settings.anchorDescriptor) return settings.anchorDescriptor;
+    const descriptors = Array.isArray(settings.descriptors)
+      ? settings.descriptors
+      : locateConversationMessages(documentObject);
+    const matches = descriptors.filter((descriptor) => {
+      if (!descriptor || descriptor.role !== 'assistant' || descriptor.identityStable === false) return false;
+      const element = descriptor.element;
+      return element === turnElement ||
+        isElementWithin(element, turnElement) ||
+        isElementWithin(turnElement, element);
+    });
+    return matches.length === 1 ? matches[0] : null;
+  }
+
+  function cancelFollowingExport(documentObject) {
+    const documentValue = resolveDocument(documentObject) || documentObject || (root && root.document);
+    const state = documentValue && batchStates.get(documentValue);
+    if (state && state.followingExporting) {
+      state.followingCancelRequested = true;
+      state.status = '正在取消…';
+      updateBatchToolbar(state);
+    }
+    return state || null;
+  }
+
+  async function enterFollowingExport(turnElement, options) {
+    const settings = options || {};
+    const documentValue = resolveDocument(turnElement) || resolveDocument(settings.document) ||
+      settings.document || (root && root.document);
+    if (!documentValue) return null;
+    let state = settings.state || batchStates.get(documentValue);
+    if (!state) state = createBatchSelectionState(documentValue);
+    batchStates.set(documentValue, state);
+    if (state.active || state.exporting || state.conversationExporting || state.followingExporting) return null;
+    const anchorDescriptor = resolveFollowingAnchorDescriptor(documentValue, turnElement, settings);
+    const anchorIdentity = anchorDescriptor && anchorDescriptor.conversationKey
+      ? {
+        key: anchorDescriptor.conversationKey,
+        messageId: anchorDescriptor.messageId || '',
+        stable: anchorDescriptor.identityStable !== false,
+      }
+      : getConversationMessageIdentity(anchorDescriptor);
+    if (
+      !anchorDescriptor ||
+      anchorDescriptor.role !== 'assistant' ||
+      !anchorIdentity.key ||
+      !anchorIdentity.stable
+    ) {
+      state.status = '导出失败（FROM_MESSAGE_ANCHOR_UNCONFIRMED）';
+      updateBatchToolbar(state);
+      return null;
+    }
+    state.options = { ...state.options, ...settings, document: documentValue };
+    state.followingExporting = true;
+    state.followingCancelRequested = false;
+    state.status = '正在导出后续内容中… 已发现 0 条消息';
+    updateBatchToolbar(state);
+    const exportJson = getStateExportJson(state);
+    const restorePreference = state.restorePageAfterFollowingExport !== false;
+    let snapshot = null;
+    let completed = false;
+    let cancelled = false;
+    try {
+      const waitForRender = settings.waitForRender || waitForBrowserPaint;
+      await waitForRender(documentValue);
+      snapshot = settings.snapshot || snapshotScrollContext(documentValue, state.options);
+      const captureState = settings.captureState || createFollowingCaptureState(documentValue, anchorDescriptor);
+      const discover = settings.discover || discoverFollowingConversation;
+      const data = await discover(documentValue, {
+        ...state.options,
+        anchorDescriptor,
+        captureState,
+        snapshot,
+        isCancelled: () => state.followingCancelRequested,
+        onProgress: (progress) => {
+          const count = progress && progress.messages instanceof Map ? progress.messages.size : 0;
+          state.status = `正在导出后续内容中… 已发现 ${count} 条消息`;
+          updateBatchToolbar(state);
+        },
+        onVisibilityChange: (visible) => {
+          if (!visible) {
+            state.status = '页面处于后台，导出已暂停，等待页面恢复…';
+          } else {
+            const count = captureState.messages instanceof Map ? captureState.messages.size : 0;
+            state.status = `正在导出后续内容中… 已发现 ${count} 条消息`;
+          }
+          updateBatchToolbar(state);
+        },
+      });
+      if (state.followingCancelRequested) {
+        cancelled = true;
+        throw new ExporterError('CONVERSATION_CANCELLED', 'Conversation export cancelled.');
+      }
+      const discoveredCount = data && Array.isArray(data.messages) ? data.messages.length : 0;
+      state.status = `正在导出后续内容中… 已发现 ${discoveredCount} 条消息`;
+      updateBatchToolbar(state);
+      const download = settings.download || settings.downloadFollowing || downloadFromMessageExport;
+      await download(data, { ...state.options, exportJson, document: documentValue });
+      completed = true;
+      state.status = '已导出';
+      return data;
+    } catch (error) {
+      cancelled = cancelled || state.followingCancelRequested || error && error.code === 'CONVERSATION_CANCELLED';
+      const errorCode = error && error.code ? error.code : 'EXPORT_FAILED';
+      const errorDetail = error && error.message
+        ? cleanInlineText(error.message).slice(0, 240)
+        : '';
+      state.status = cancelled
+        ? '已取消'
+        : `导出失败（${errorCode}${errorDetail ? `: ${errorDetail}` : ''}）`;
+      if (root.console && typeof root.console.error === 'function') root.console.error(error);
+      return null;
+    } finally {
+      const restore = settings.restore || restoreScrollContext;
+      const mustRestore = !completed || cancelled || restorePreference;
+      if (snapshot && mustRestore) restore(snapshot);
+      state.followingExporting = false;
+      state.followingCancelRequested = false;
+      updateBatchToolbar(state);
+    }
+  }
+
   function createBatchSelectionState(documentObject) {
     return {
       document: documentObject || null,
@@ -2138,6 +2616,8 @@
       conversationExporting: false,
       conversationAwaitingBottom: false,
       conversationCancelRequested: false,
+      followingExporting: false,
+      followingCancelRequested: false,
       selected: new Set(),
       controls: new Map(),
       records: new Map(),
@@ -2148,6 +2628,7 @@
       status: '',
       options: {},
       exportJson: readExportJsonPreference(),
+      restorePageAfterFollowingExport: readRestorePageAfterFollowingExportPreference(),
     };
   }
 
@@ -2155,39 +2636,45 @@
     const toolbar = state && state.toolbar;
     if (!toolbar) return;
     const count = state.selected.size;
+    const anyConversationExport = state.conversationExporting || state.followingExporting;
+    const anyExport = state.exporting || anyConversationExport;
     if (toolbar.count) {
       toolbar.count.textContent = `已选 ${count}`;
-      toolbar.count.hidden = state.conversationExporting;
+      toolbar.count.hidden = anyConversationExport;
     }
-    if (toolbar.batchButton) toolbar.batchButton.hidden = state.active || state.conversationExporting;
-    if (toolbar.batchButton) toolbar.batchButton.disabled = state.exporting || state.conversationExporting;
+    if (toolbar.batchButton) toolbar.batchButton.hidden = state.active || anyConversationExport;
+    if (toolbar.batchButton) toolbar.batchButton.disabled = anyExport;
     if (toolbar.conversationButton) {
-      toolbar.conversationButton.hidden = state.active || state.conversationExporting;
-      toolbar.conversationButton.disabled = state.active || state.exporting || state.conversationExporting;
+      toolbar.conversationButton.hidden = state.active || anyConversationExport;
+      toolbar.conversationButton.disabled = state.active || anyExport;
       toolbar.conversationButton.textContent = '导出完整会话';
     } else if (toolbar.selectAllButton) {
       // Keep the v0.3.1 control shape readable for an already-open old toolbar
       // until the next idempotent injection replaces it.
-      toolbar.selectAllButton.disabled = state.exporting || state.conversationExporting;
+      toolbar.selectAllButton.disabled = anyExport;
       toolbar.selectAllButton.textContent = '全选';
     }
     if (toolbar.exportButton) {
-      toolbar.exportButton.hidden = !state.active || state.conversationExporting;
+      toolbar.exportButton.hidden = !state.active || anyConversationExport;
       toolbar.exportButton.disabled = state.exporting || count === 0;
       toolbar.exportButton.textContent = state.exporting ? '导出中…' : '导出选中';
     }
     if (toolbar.cancelButton) {
-      toolbar.cancelButton.hidden = !state.active && !state.conversationExporting;
-      toolbar.cancelButton.disabled = state.exporting && !state.conversationExporting;
-      toolbar.cancelButton.textContent = state.conversationExporting ? '取消导出' : '取消';
+      toolbar.cancelButton.hidden = !state.active && !anyConversationExport;
+      toolbar.cancelButton.disabled = state.exporting && !anyConversationExport;
+      toolbar.cancelButton.textContent = anyConversationExport ? '取消导出' : '取消';
     }
     if (toolbar.exportJsonToggle) {
       toolbar.exportJsonToggle.checked = getStateExportJson(state);
-      toolbar.exportJsonToggle.disabled = state.exporting || state.conversationExporting;
+      toolbar.exportJsonToggle.disabled = anyExport;
+    }
+    if (toolbar.restorePageToggle) {
+      toolbar.restorePageToggle.checked = state.restorePageAfterFollowingExport !== false;
+      toolbar.restorePageToggle.disabled = anyExport;
     }
     if (toolbar.foregroundHint) {
-      toolbar.foregroundHint.hidden = !state.conversationExporting;
-      toolbar.foregroundHint.textContent = state.conversationExporting
+      toolbar.foregroundHint.hidden = !anyConversationExport;
+      toolbar.foregroundHint.textContent = anyConversationExport
         ? '请保持 ChatGPT 页面在前台运行'
         : '';
     }
@@ -2205,8 +2692,10 @@
       'bottom:20px',
       'z-index:2147483646',
       'display:flex',
-      'align-items:center',
+      'flex-direction:column',
+      'align-items:stretch',
       'gap:6px',
+      'max-width:calc(100vw - 40px)',
       'padding:8px 10px',
       'border:1px solid rgba(128,128,128,.45)',
       'border-radius:8px',
@@ -2215,7 +2704,25 @@
       'box-shadow:0 2px 12px rgba(0,0,0,.15)',
       'font-size:12px',
     ].join(';');
-    const createButton = (text, attribute, handler) => {
+    const settingsRow = documentObject.createElement('div');
+    settingsRow.setAttribute('data-full-exporter-settings-row', '1');
+    settingsRow.style.cssText = [
+      'display:flex',
+      'align-items:center',
+      'gap:8px',
+      'flex-wrap:wrap',
+    ].join(';');
+    const actionsRow = documentObject.createElement('div');
+    actionsRow.setAttribute('data-full-exporter-actions-row', '1');
+    actionsRow.style.cssText = [
+      'display:flex',
+      'align-items:center',
+      'gap:6px',
+      'flex-wrap:wrap',
+    ].join(';');
+    toolbar.appendChild(settingsRow);
+    toolbar.appendChild(actionsRow);
+    const createButton = (text, attribute, handler, targetRow = actionsRow) => {
       const button = documentObject.createElement('button');
       button.type = 'button';
       button.textContent = text;
@@ -2229,7 +2736,7 @@
         'cursor:pointer',
       ].join(';');
       button.addEventListener('click', handler);
-      toolbar.appendChild(button);
+      targetRow.appendChild(button);
       return button;
     };
     const exportJsonLabel = documentObject.createElement('label');
@@ -2260,7 +2767,37 @@
     exportJsonText.textContent = '同时导出 JSON';
     exportJsonLabel.appendChild(exportJsonToggle);
     exportJsonLabel.appendChild(exportJsonText);
-    toolbar.appendChild(exportJsonLabel);
+    settingsRow.appendChild(exportJsonLabel);
+    const restoreLabel = documentObject.createElement('label');
+    restoreLabel.setAttribute('data-full-exporter-restore-page-label', '1');
+    restoreLabel.title = '仅对“导出后续内容”生效：导出后恢复原滚动位置和页面展开状态';
+    restoreLabel.style.cssText = [
+      'display:inline-flex',
+      'align-items:center',
+      'gap:4px',
+      'white-space:nowrap',
+      'cursor:pointer',
+    ].join(';');
+    const restoreToggle = documentObject.createElement('input');
+    restoreToggle.type = 'checkbox';
+    restoreToggle.checked = state.restorePageAfterFollowingExport !== false;
+    restoreToggle.setAttribute('data-full-exporter-restore-page', '1');
+    restoreToggle.setAttribute('aria-label', '导出后恢复页面状态（仅对导出后续内容生效）');
+    restoreToggle.addEventListener('change', () => {
+      const currentState = batchStates.get(documentObject) || state;
+      if (currentState.exporting || currentState.conversationExporting || currentState.followingExporting) {
+        updateBatchToolbar(currentState);
+        return;
+      }
+      currentState.restorePageAfterFollowingExport = restoreToggle.checked !== false;
+      writeRestorePageAfterFollowingExportPreference(currentState.restorePageAfterFollowingExport);
+      updateBatchToolbar(currentState);
+    });
+    const restoreText = documentObject.createElement('span');
+    restoreText.textContent = '导出后恢复页面状态';
+    restoreLabel.appendChild(restoreToggle);
+    restoreLabel.appendChild(restoreText);
+    settingsRow.appendChild(restoreLabel);
     const count = documentObject.createElement('span');
     count.setAttribute('data-full-exporter-selection-count', '1');
     const status = documentObject.createElement('span');
@@ -2297,11 +2834,12 @@
     const cancelButton = createButton('取消', 'data-full-exporter-selection-cancel', () => {
       const currentState = batchStates.get(documentObject);
       if (currentState && currentState.conversationExporting) cancelConversationExport(documentObject);
+      else if (currentState && currentState.followingExporting) cancelFollowingExport(documentObject);
       else exitSelectionMode(documentObject);
     });
-    toolbar.appendChild(count);
-    toolbar.appendChild(foregroundHint);
-    toolbar.appendChild(status);
+    actionsRow.appendChild(count);
+    actionsRow.appendChild(foregroundHint);
+    actionsRow.appendChild(status);
     state.toolbar = {
       root: toolbar,
       batchButton,
@@ -2309,6 +2847,7 @@
       exportButton,
       cancelButton,
       exportJsonToggle,
+      restorePageToggle: restoreToggle,
       count,
       foregroundHint,
       status,
@@ -2340,13 +2879,22 @@
       queryAll(existing, '[data-full-exporter-foreground-hint="1"]')[0];
     const existingExportJsonToggle = existing &&
       queryAll(existing, '[data-full-exporter-export-json="1"]')[0];
+    const existingRestorePageToggle = existing &&
+      queryAll(existing, '[data-full-exporter-restore-page="1"]')[0];
+    const existingSettingsRow = existing &&
+      queryAll(existing, '[data-full-exporter-settings-row="1"]')[0];
+    const existingActionsRow = existing &&
+      queryAll(existing, '[data-full-exporter-actions-row="1"]')[0];
     if (existing && (
       !existingConversationButton ||
       !existingCancelButton ||
       existingToolbarVersion !== TOOLBAR_VERSION ||
       legacySelectAllButton ||
       !existingForegroundHint ||
-      !existingExportJsonToggle
+      !existingExportJsonToggle ||
+      !existingRestorePageToggle ||
+      !existingSettingsRow ||
+      !existingActionsRow
     )) {
       existing.remove();
       existing = null;
@@ -2359,6 +2907,8 @@
         conversationButton: existingConversationButton,
         exportButton: queryAll(existing, '[data-full-exporter-selection-export="1"]')[0],
         cancelButton: queryAll(existing, '[data-full-exporter-selection-cancel="1"]')[0],
+        exportJsonToggle: existingExportJsonToggle,
+        restorePageToggle: existingRestorePageToggle,
         count: queryAll(existing, '[data-full-exporter-selection-count="1"]')[0],
         foregroundHint: existingForegroundHint,
         status: queryAll(existing, '[data-full-exporter-selection-status="1"]')[0],
@@ -2556,7 +3106,7 @@
       state = createBatchSelectionState(documentObject);
       batchStates.set(documentObject, state);
     }
-    if (state.conversationExporting) return null;
+    if (state.conversationExporting || state.followingExporting) return null;
     state.options = { ...state.options, ...settings, document: documentObject };
     if (!state.toolbar) injectBatchExportControls(documentObject, state.options);
     state.active = true;
@@ -2570,6 +3120,7 @@
   function exitSelectionModeState(state) {
     if (!state) return;
     if (state.conversationExporting) state.conversationCancelRequested = true;
+    if (state.followingExporting) state.followingCancelRequested = true;
     state.controls.forEach((control) => {
       if (control && control.wrapper && typeof control.wrapper.remove === 'function') control.wrapper.remove();
       else if (control && typeof control.remove === 'function') control.remove();
@@ -2595,6 +3146,31 @@
     const state = documentValue && batchStates.get(documentValue);
     if (state) exitSelectionModeState(state);
     return state || null;
+  }
+
+  function createFollowingExportButton(turnElement, options) {
+    const doc = getDocument(turnElement);
+    if (!doc || typeof doc.createElement !== 'function') return null;
+    const button = doc.createElement('button');
+    button.type = 'button';
+    button.textContent = '导出后续内容';
+    button.setAttribute('data-full-exporter-following-button', '1');
+    button.setAttribute('aria-label', '导出此 Assistant 消息及后续内容');
+    button.style.cssText = [
+      'margin:8px 0 0 6px',
+      'padding:4px 9px',
+      'border:1px solid rgba(128,128,128,.45)',
+      'border-radius:6px',
+      'background:transparent',
+      'color:inherit',
+      'font-size:12px',
+      'cursor:pointer',
+    ].join(';');
+    button.addEventListener('click', () => enterFollowingExport(turnElement, {
+      ...(options || {}),
+      document: doc,
+    }));
+    return button;
   }
 
   function createExportButton(turnElement, options) {
@@ -2643,14 +3219,20 @@
   function injectExportButton(turnElement, options) {
     if (!turnElement || typeof turnElement.appendChild !== 'function') return null;
     const existing = queryAll(turnElement, 'button[data-full-exporter-button="1"]')[0];
-    if (existing) return existing;
-    const button = createExportButton(turnElement, options);
+    const button = existing || createExportButton(turnElement, options);
     if (!button) return null;
     const copyAction = queryAll(turnElement, '[data-testid="copy-turn-action-button"]')[0];
-    if (copyAction && copyAction.parentElement && typeof copyAction.parentElement.appendChild === 'function') {
-      copyAction.parentElement.appendChild(button);
-    } else {
-      turnElement.appendChild(button);
+    const actionContainer = copyAction && copyAction.parentElement &&
+      typeof copyAction.parentElement.appendChild === 'function'
+      ? copyAction.parentElement
+      : turnElement;
+    if (!existing && button.parentElement !== actionContainer) {
+      actionContainer.appendChild(button);
+    }
+    let followingButton = queryAll(turnElement, 'button[data-full-exporter-following-button="1"]')[0];
+    if (!followingButton) {
+      followingButton = createFollowingExportButton(turnElement, options);
+      if (followingButton) actionContainer.appendChild(followingButton);
     }
     turnElement.setAttribute('data-full-exporter-bound', '1');
     return button;
@@ -2687,6 +3269,7 @@
       scan,
       disconnect() {
         cancelConversationExport(doc);
+        cancelFollowingExport(doc);
         exitSelectionMode(doc);
         observer.disconnect();
       },
@@ -2710,6 +3293,10 @@
     normalizeConversationMessage,
     createConversationExportDocument,
     renderConversationMarkdown,
+    createFromMessageExportDocument,
+    renderFromMessageMarkdown,
+    readRestorePageAfterFollowingExportPreference,
+    writeRestorePageAfterFollowingExportPreference,
     createLoadedMessagesExportDocument,
     renderLoadedMessagesMarkdown,
     getConversationMessageIdentity,
@@ -2733,6 +3320,8 @@
     createConversationCaptureState,
     makeConversationCaptureError,
     captureConversationMessages,
+    waitForCondition,
+    waitForStableDom,
     findConversationScrollContainer,
     snapshotScrollContext,
     restoreScrollContext,
@@ -2741,13 +3330,19 @@
     waitForConversationBottom,
     discoverConversationBoundary,
     discoverAndCaptureConversation,
+    createFollowingCaptureState,
+    captureFollowingMessages,
+    discoverFollowingConversation,
     downloadExport,
     downloadSelectionExport,
     downloadConversationExport,
     downloadLoadedMessagesExport,
+    downloadFromMessageExport,
     exportSelectedMessages,
     cancelConversationExport,
     enterConversationExport,
+    cancelFollowingExport,
+    enterFollowingExport,
     createBatchSelectionState,
     updateBatchToolbar,
     exitSelectionModeState,
@@ -2756,6 +3351,7 @@
     syncSelectionControls,
     selectAllLoadedMessages,
     injectBatchExportControls,
+    createFollowingExportButton,
     injectExportButton,
     scanAndInject,
     installUserscript,
