@@ -1,0 +1,36 @@
+{
+  "schema_version": "0.3",
+  "source": "chatgpt-web",
+  "exported_at": "2026-08-14T00:00:00.000Z",
+  "conversation": {
+    "url": "https://chatgpt.com/c/example",
+    "title": "示例后续内容"
+  },
+  "export": {
+    "mode": "from_message",
+    "discovery_status": "complete",
+    "selection_scope": "anchor_and_newer_messages",
+    "anchor_message_id": "assistant-message-2",
+    "message_count": 2,
+    "capture_error_count": 0
+  },
+  "messages": [
+    {
+      "index": 0,
+      "message_id": "assistant-message-2",
+      "role": "assistant",
+      "text": "示例锚点回复",
+      "content_markdown": "示例锚点回复",
+      "sections": [],
+      "capture_status": "captured"
+    },
+    {
+      "index": 1,
+      "message_id": "user-message-3",
+      "role": "user",
+      "text": "示例后续消息",
+      "content_markdown": "示例后续消息",
+      "capture_status": "captured"
+    }
+  ]
+}
